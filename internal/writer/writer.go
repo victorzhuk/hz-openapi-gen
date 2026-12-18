@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -40,6 +41,9 @@ func Write(files []generator.GeneratedFile, opts Options) (Result, error) {
 	for _, f := range files {
 		abs := filepath.Join(opts.OutDir, filepath.FromSlash(f.Path))
 		existing, err := os.ReadFile(abs) //nolint:gosec // path from configured output directory
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return res, fmt.Errorf("read %s: %w", f.Path, err)
+		}
 		exists := err == nil
 
 		switch f.Mode {
@@ -93,6 +97,9 @@ func Write(files []generator.GeneratedFile, opts Options) (Result, error) {
 			}
 			res.Changed = append(res.Changed, f.Path)
 			writes = append(writes, plannedWrite{abs: abs, content: merged})
+
+		default:
+			return res, fmt.Errorf("unknown write mode %q for %s", f.Mode, f.Path)
 		}
 	}
 
@@ -136,7 +143,7 @@ func funcHasDelegateMarker(src []byte, name string) bool {
 		case '}':
 			depth--
 			if depth == 0 {
-				return bytes.Contains(src[start:i+1], []byte("// delegated"))
+				return bytes.Contains(src[start:i+1], []byte(generator.DelegateMarker))
 			}
 		}
 	}
@@ -157,11 +164,8 @@ func mergeGoFile(existing []byte, plan *generator.GoMergePlan) (result []byte, c
 		}
 
 		for _, imp := range fn.Imports {
-			if bytes.Contains(merged, []byte(fmt.Sprintf("%q", imp.Path))) {
-				continue
-			}
 			var addErr error
-			merged, addErr = hzutil.AddImportForContent(merged, imp.Alias, imp.Path)
+			merged, _, addErr = hzutil.AddImportForContent(merged, imp.Alias, imp.Path)
 			if addErr != nil {
 				return nil, false, fmt.Errorf("add import %q for %s: %w", imp.Path, fn.Name, addErr)
 			}

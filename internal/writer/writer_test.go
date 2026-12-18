@@ -1,8 +1,11 @@
 package writer
 
 import (
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -209,6 +212,25 @@ func GetHealth(ctx context.Context, c *app.RequestContext) {}
 	assert.Equal(t, handlerContent, string(b))
 }
 
+func TestWriteRejectsUnknownMode(t *testing.T) {
+	dir := t.TempDir()
+	f := generator.GeneratedFile{Path: "a.go", Content: []byte("package a\n"), Mode: generator.WriteMode("")}
+	_, err := Write([]generator.GeneratedFile{f}, Options{OutDir: dir})
+	require.Error(t, err, "a zero-value write mode must fail loudly, not silently drop the file")
+	assert.Contains(t, err.Error(), "unknown write mode")
+}
+
+func TestWriteReadErrorIsNotTreatedAsMissing(t *testing.T) {
+	dir := t.TempDir()
+	// a directory where a file is expected makes os.ReadFile fail with a
+	// non-NotExist error
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "biz", "a.go"), 0o755))
+
+	_, err := Write([]generator.GeneratedFile{marked("biz/a.go", "package a\n")}, Options{OutDir: dir})
+	require.Error(t, err, "an unreadable target must fail instead of being treated as absent")
+	assert.Contains(t, err.Error(), "read biz/a.go")
+}
+
 func countFunc(src, name string) int {
 	n := 0
 	for i := 0; i < len(src); {
@@ -348,4 +370,100 @@ func GetHealth(ctx context.Context, c *app.RequestContext) {
 	assert.Contains(t, content, "// delegated", "file must be replaced with delegate content")
 	assert.Contains(t, content, "public.Serve(ctx, c, opid.GetHealth)")
 	assert.NotContains(t, content, "StatusNotImplemented", "stub body must be gone")
+}
+
+func TestWriteMergeDedupesExistingModelImport(t *testing.T) {
+	const modelPath = "example.com/svc/biz/model"
+	const handlerPath = "biz/handler/users.go"
+
+	cases := []struct {
+		name         string
+		importLine   string
+		modelAliased bool
+	}{
+		{
+			name:       "existing plain import",
+			importLine: `"` + modelPath + `"`,
+		},
+		{
+			name:         "existing legacy alias",
+			importLine:   `model "` + modelPath + `"`,
+			modelAliased: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			existing := generator.GeneratedMarker + `
+
+package handler
+
+import (
+	"context"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	` + tc.importLine + `
+)
+
+func ListUsers(ctx context.Context, c *app.RequestContext) {}
+`
+			abs := filepath.Join(dir, filepath.FromSlash(handlerPath))
+			require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0o755))
+			require.NoError(t, os.WriteFile(abs, []byte(existing), 0o644))
+
+			mergeFile := generator.GeneratedFile{
+				Path: handlerPath,
+				Kind: "handler",
+				Mode: generator.WriteMerge,
+				Merge: &generator.GoMergePlan{
+					Functions: []generator.GoFunction{
+						{
+							Name:    "CreateUser",
+							Content: []byte("func CreateUser(ctx context.Context, c *app.RequestContext) {\n\tvar req model.CreateUserRequest\n\t_ = req\n}\n"),
+							Imports: []generator.GoImport{
+								{Alias: "", Path: "context"},
+								{Alias: "", Path: "github.com/cloudwego/hertz/pkg/app"},
+								{Path: modelPath},
+							},
+						},
+					},
+				},
+			}
+
+			res, err := Write([]generator.GeneratedFile{mergeFile}, Options{OutDir: dir})
+			require.NoError(t, err)
+			assert.Equal(t, []string{handlerPath}, res.Changed)
+
+			out, err := os.ReadFile(abs)
+			require.NoError(t, err)
+
+			fset := token.NewFileSet()
+			parsed, err := parser.ParseFile(fset, "", out, parser.ParseComments)
+			require.NoError(t, err, "merged handler must parse")
+
+			var count int
+			var alias string
+			for _, imp := range parsed.Imports {
+				p, unquoteErr := strconv.Unquote(imp.Path.Value)
+				require.NoError(t, unquoteErr)
+				if p != modelPath {
+					continue
+				}
+				count++
+				if imp.Name != nil {
+					alias = imp.Name.Name
+				}
+			}
+			assert.Equal(t, 1, count, "the model import must appear once")
+			if tc.modelAliased {
+				assert.Equal(t, "model", alias, "legacy alias must keep working")
+				assert.Equal(t, 1, strings.Count(string(out), `model "`), "no second aliased import may be added")
+			} else {
+				assert.Empty(t, alias, "new model import must be unnamed")
+				assert.NotContains(t, string(out), `model "`, "no aliased model import may be introduced")
+			}
+		})
+	}
 }

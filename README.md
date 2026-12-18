@@ -62,6 +62,13 @@ The default `-handler-mode=stub` produces those extension-point stubs. `-handler
 instead generates fully owned cover-mode handlers that call a configured delegate function,
 plus the `biz/opid/opid.go` constants. See [Delegate handler mode](#delegate-handler-mode).
 
+Regeneration removes stale `.go` files from `model` and, in delegate mode,
+`handler` under the package base. Only files with the full `DO NOT EDIT` marker
+are eligible. Unmarked files and files with only the stub marker are kept.
+If a preserved stub still references a model scheduled for removal, generation
+stops before writing or removing files (exit `3`), even with `-force`.
+Use `-dry-run` to preview eligible removals as `- <path>`.
+
 Optional `main.go` and `generate.go` are create-only files: they are written once and skipped
 when already present, regardless of markers.
 
@@ -77,21 +84,23 @@ when already present, regardless of markers.
 | --- | --- | --- |
 | `-spec` | _(required)_ | OpenAPI 3.x YAML/JSON file |
 | `-out` | `.` | output root directory |
-| `-force` | `false` | skip marker checks; handler files are still merged, not overwritten |
-| `-package-base` | `biz` | base package folder |
+| `-force` | `false` | skip overwrite and merge marker checks, not pruning safeguards |
+| `-module` | _(required for generation)_ | target Go module path, without whitespace, quotes, or control characters |
+| `-package-base` | `biz` | relative folder inside `-out`, without empty, `.` or `..` segments, whitespace, quotes, or control characters |
 | `-dry-run` | `false` | print the plan, write nothing |
-| `-validate-only` | `false` | validate the spec, write nothing |
+| `-validate-only` | `false` | validate the spec without writing files. `-module` may be omitted |
 | `-generate-main` | `false` | write a minimal `main.go` if missing |
 | `-generate-go-generate` | `true` | write `generate.go` with the regen directive |
 | `-handler-mode` | `stub` | handler generation mode: `stub` or `delegate` |
-| `-delegate-import` | _(empty)_ | import path for the delegate package (required in delegate mode) |
-| `-delegate-package` | _(empty)_ | package alias/name for the delegate import (required in delegate mode) |
-| `-delegate-func` | _(empty)_ | delegate function name (required in delegate mode) |
+| `-delegate-import` | _(empty)_ | delegate import path. Required in delegate mode. Must differ from the generated `opid` import and contain no whitespace, quotes, or control characters |
+| `-delegate-package` | _(empty)_ | delegate package name. Required in delegate mode. Must be a Go identifier other than `_` or a reserved name (`context`, `app`, `consts`, `opid`, `ctx`, `c`) |
+| `-delegate-func` | _(empty)_ | exported Go function name. Required in delegate mode |
 | `-strict` | `true` | reject missing `operationId` values. `false` lets stub mode synthesize names. delegate mode still requires `operationId`. |
 | `--version` | _(flag)_ | print version and exit |
 
-Exit codes: `0` ok · `1` parse/validation/generation error · `2` usage error ·
-`3` unsafe overwrite prevented.
+Exit codes: `0` success or help (`-h`, `--help`) · `1` spec parse, validation,
+or generation error · `2` usage error (including positional arguments and
+invalid options) · `3` unsafe overwrite or removal refused.
 
 ## How it works
 
@@ -105,8 +114,9 @@ Exit codes: `0` ok · `1` parse/validation/generation error · `2` usage error �
   `GetUserByID`).
 - **render** (`internal/generator`): `text/template`, then `hzutil.FormatGo` with a
   hard failure on invalid Go.
-- **write** (`internal/writer`): an all-or-nothing plan with three write modes —
-  `cover` (router/models), `create` (main/generate), and `merge` (handlers).
+- **write** (`internal/writer`): preflight checks the plan before any generated
+  file changes. Writes stay inside `-out` and replace each file atomically.
+  The three modes are `cover`, `create`, and `merge`.
 
 ### Delegate handler mode
 

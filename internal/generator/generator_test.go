@@ -202,6 +202,22 @@ func TestHandlerStubBodiesMatchMergePlan(t *testing.T) {
 	}
 }
 
+func TestValidateOperations(t *testing.T) {
+	spec := openapi.SpecModel{Operations: []openapi.OpDef{{
+		FuncName:    "GetItem",
+		Method:      "GET",
+		OpenAPIPath: "/items",
+		HertzPath:   "/items",
+		Tag:         "items",
+		HandlerFile: "items.go",
+	}}}
+
+	err := ValidateOperations(spec, HandlerModeDelegate)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "delegate mode requires operationId for operation GET /items")
+	require.NoError(t, ValidateOperations(spec, HandlerModeStub))
+}
+
 func TestGenerateRejectsUnknownHandlerMode(t *testing.T) {
 	data, err := os.ReadFile("../../testdata/minimal.yaml")
 	require.NoError(t, err)
@@ -315,6 +331,182 @@ func TestGenerateDirectiveFlags(t *testing.T) {
 	assert.Contains(t, delegateDirective,
 		"//go:generate go run github.com/victorzhuk/hz-openapi-gen -spec=api/openapi.yaml -out=. -module=example.com/service -package-base=api -handler-mode=delegate -delegate-import=example.com/service/internal/public -delegate-package=public -delegate-func=Serve -strict=false\n")
 	assert.NotContains(t, delegateDirective, "func main")
+}
+
+func validDelegateOptions() Options {
+	return Options{
+		Module:          "example.com/service",
+		PackageBase:     "biz",
+		HandlerMode:     HandlerModeDelegate,
+		DelegateImport:  "example.com/service/internal/public",
+		DelegatePackage: "public",
+		DelegateFunc:    "Serve",
+	}
+}
+
+func TestValidateOptions(t *testing.T) {
+	delegate := validDelegateOptions()
+
+	tests := []struct {
+		name    string
+		opts    Options
+		wantErr string
+	}{
+		{name: "empty options", opts: Options{}},
+		{name: "validate without module", opts: Options{
+			HandlerMode:     HandlerModeDelegate,
+			DelegateImport:  "example.com/service/internal/public",
+			DelegatePackage: "public",
+			DelegateFunc:    "Serve",
+		}},
+		{name: "valid stub", opts: Options{Module: "example.com/service"}},
+		{name: "valid delegate", opts: delegate},
+		{name: "unknown handler mode", opts: Options{HandlerMode: HandlerMode("proxy")}, wantErr: "unknown handler mode"},
+		{name: "module with whitespace", opts: Options{Module: "example.com/bad module"}, wantErr: "-module"},
+		{name: "module with quote", opts: Options{Module: `example.com/bad"module`}, wantErr: "-module"},
+		{name: "module with control character", opts: Options{Module: "example.com/bad\x00module"}, wantErr: "-module"},
+		{name: "package base traversal", opts: Options{Module: "example.com/service", PackageBase: "../../etc"}, wantErr: "-package-base"},
+		{name: "package base absolute", opts: Options{Module: "example.com/service", PackageBase: "/etc"}, wantErr: "-package-base"},
+		{name: "package base dot", opts: Options{Module: "example.com/service", PackageBase: "."}, wantErr: "-package-base"},
+		{name: "package base empty segment", opts: Options{Module: "example.com/service", PackageBase: "biz//api"}, wantErr: "-package-base"},
+		{name: "package base trailing slash", opts: Options{Module: "example.com/service", PackageBase: "biz/"}, wantErr: "-package-base"},
+		{name: "package base inner traversal", opts: Options{Module: "example.com/service", PackageBase: "biz/../api"}, wantErr: "-package-base"},
+		{name: "package base whitespace", opts: Options{Module: "example.com/service", PackageBase: "my biz"}, wantErr: "-package-base"},
+		{name: "package base quote", opts: Options{Module: "example.com/service", PackageBase: `biz/na"me`}, wantErr: "-package-base"},
+		{name: "package base invalid character", opts: Options{Module: "example.com/service", PackageBase: "biz/api@v1"}, wantErr: "-package-base"},
+		{name: "package base backslash", opts: Options{Module: "example.com/service", PackageBase: `biz\api`}, wantErr: "-package-base"},
+		{name: "module empty segment", opts: Options{Module: "example.com//service"}, wantErr: "-module"},
+		{name: "delegate missing import", opts: func() Options { o := delegate; o.DelegateImport = ""; return o }(), wantErr: "-delegate-import"},
+		{name: "delegate import whitespace", opts: func() Options { o := delegate; o.DelegateImport = "example.com/bad module"; return o }(), wantErr: "-delegate-import"},
+		{name: "delegate import quote", opts: func() Options { o := delegate; o.DelegateImport = `example.com/"bad"`; return o }(), wantErr: "-delegate-import"},
+		{name: "delegate import control character", opts: func() Options { o := delegate; o.DelegateImport = "example.com/bad\x00module"; return o }(), wantErr: "-delegate-import"},
+		{name: "delegate import empty segment", opts: func() Options { o := delegate; o.DelegateImport = "example.com//internal/public"; return o }(), wantErr: "-delegate-import"},
+		{name: "delegate missing package", opts: func() Options { o := delegate; o.DelegatePackage = ""; return o }(), wantErr: "-delegate-package"},
+		{name: "delegate package keyword", opts: func() Options { o := delegate; o.DelegatePackage = "type"; return o }(), wantErr: "-delegate-package"},
+		{name: "delegate package blank identifier", opts: func() Options { o := delegate; o.DelegatePackage = "_"; return o }(), wantErr: "-delegate-package"},
+		{name: "delegate package invalid identifier", opts: func() Options { o := delegate; o.DelegatePackage = "123bad"; return o }(), wantErr: "-delegate-package"},
+		{name: "delegate package context reserved", opts: func() Options { o := delegate; o.DelegatePackage = "context"; return o }(), wantErr: "reserved"},
+		{name: "delegate package app reserved", opts: func() Options { o := delegate; o.DelegatePackage = "app"; return o }(), wantErr: "reserved"},
+		{name: "delegate package consts reserved", opts: func() Options { o := delegate; o.DelegatePackage = "consts"; return o }(), wantErr: "reserved"},
+		{name: "delegate package opid reserved", opts: func() Options { o := delegate; o.DelegatePackage = "opid"; return o }(), wantErr: "reserved"},
+		{name: "delegate package ctx reserved", opts: func() Options { o := delegate; o.DelegatePackage = "ctx"; return o }(), wantErr: "reserved"},
+		{name: "delegate package c reserved", opts: func() Options { o := delegate; o.DelegatePackage = "c"; return o }(), wantErr: "reserved"},
+		{name: "delegate missing func", opts: func() Options { o := delegate; o.DelegateFunc = ""; return o }(), wantErr: "-delegate-func"},
+		{name: "delegate func unexported", opts: func() Options { o := delegate; o.DelegateFunc = "serve"; return o }(), wantErr: "-delegate-func"},
+		{name: "delegate func blank identifier", opts: func() Options { o := delegate; o.DelegateFunc = "_"; return o }(), wantErr: "-delegate-func"},
+		{name: "delegate func keyword", opts: func() Options { o := delegate; o.DelegateFunc = "type"; return o }(), wantErr: "-delegate-func"},
+		{name: "delegate func invalid identifier", opts: func() Options { o := delegate; o.DelegateFunc = "1Serve"; return o }(), wantErr: "-delegate-func"},
+		{name: "delegate import collides with default opid", opts: func() Options {
+			o := delegate
+			o.PackageBase = ""
+			o.DelegateImport = "example.com/service/biz/opid"
+			return o
+		}(), wantErr: "-delegate-import"},
+		{name: "delegate import collides with custom opid", opts: func() Options {
+			o := delegate
+			o.PackageBase = "api"
+			o.DelegateImport = "example.com/service/api/opid"
+			return o
+		}(), wantErr: "-delegate-import"},
+		{name: "delegate import collision skipped without module", opts: func() Options {
+			o := delegate
+			o.Module = ""
+			o.PackageBase = "biz"
+			o.DelegateImport = "biz/opid"
+			return o
+		}()},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateOptions(tt.opts)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrInvalidOption)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestGenerateValidatesOptions(t *testing.T) {
+	op := openapi.OpDef{
+		OperationID: "getItem",
+		FuncName:    "GetItem",
+		Method:      "GET",
+		OpenAPIPath: "/items",
+		HertzPath:   "/items",
+		Tag:         "items",
+		HandlerFile: "items.go",
+	}
+	spec := openapi.SpecModel{Operations: []openapi.OpDef{op}}
+
+	t.Run("missing module", func(t *testing.T) {
+		files, err := Generate(spec, Options{})
+		require.ErrorIs(t, err, ErrInvalidOption)
+		assert.Contains(t, err.Error(), "-module")
+		assert.Nil(t, files)
+	})
+
+	t.Run("invalid delegate package", func(t *testing.T) {
+		opts := validDelegateOptions()
+		opts.DelegatePackage = "type"
+		files, err := Generate(spec, opts)
+		require.ErrorIs(t, err, ErrInvalidOption)
+		assert.Contains(t, err.Error(), "-delegate-package")
+		assert.Nil(t, files)
+	})
+
+	t.Run("delegate import collides with opid", func(t *testing.T) {
+		opts := validDelegateOptions()
+		opts.DelegateImport = "example.com/service/biz/opid"
+		files, err := Generate(spec, opts)
+		require.ErrorIs(t, err, ErrInvalidOption)
+		assert.Contains(t, err.Error(), "-delegate-import")
+		assert.Nil(t, files)
+	})
+
+	t.Run("missing operationId in delegate mode", func(t *testing.T) {
+		opts := validDelegateOptions()
+		missing := openapi.SpecModel{Operations: []openapi.OpDef{{
+			FuncName:    "GetItem",
+			Method:      "GET",
+			OpenAPIPath: "/items",
+			HertzPath:   "/items",
+			Tag:         "items",
+			HandlerFile: "items.go",
+		}}}
+		files, err := Generate(missing, opts)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrInvalidOption)
+		assert.Contains(t, err.Error(), "operationId")
+		assert.Nil(t, files)
+	})
+}
+
+func TestGenerateDirectiveQuotesSpecPathWithSpaces(t *testing.T) {
+	spec := openapi.SpecModel{
+		Operations: []openapi.OpDef{{
+			OperationID: "getItem",
+			FuncName:    "GetItem",
+			Method:      "GET",
+			OpenAPIPath: "/items",
+			HertzPath:   "/items",
+			Tag:         "items",
+			HandlerFile: "items.go",
+		}},
+	}
+
+	files, err := Generate(spec, Options{
+		Module:             "example.com/service",
+		SpecPath:           "api specs/openapi.yaml",
+		GenerateGoGenerate: true,
+	})
+	require.NoError(t, err)
+	directive := generateFileContent(t, files)
+	assert.Contains(t, directive,
+		`//go:generate go run github.com/victorzhuk/hz-openapi-gen "-spec=api specs/openapi.yaml" -out=. -module=example.com/service`+"\n")
 }
 
 func generateFileContent(t *testing.T, files []GeneratedFile) string {

@@ -70,11 +70,20 @@ Handler merge is coordinated across three places:
 2. `writer.mergeGoFile` — the merge implementation in `writer.go`.
 3. `writer/writer_test.go` — writer tests covering merge.
 
-Duplicate detection uses `hzutil.HasGoFunction`, which matches `func Name(` (including pointer receivers `func (s *S) Name(`) with a regex. It does not parse the AST — this is deliberate to avoid dependency on the file being parseable during detection.
+`hzutil.ParseGoFile` uses one `go/parser` pass to inspect the existing handler.
+Duplicate detection matches only package-level functions. Receiver methods and
+comments do not count. A parse error aborts the batch. Delegate markers count
+only as exact `// delegated` comments within AST function body spans, regardless
+of braces in strings or comments.
 
-`hzutil.AddImportForContent` skips an import when the same path already binds the requested name. a plain import binds the last segment of its path. an aliased import binds its explicit name. otherwise the helper inserts the import with `astutil.AddNamedImport` and formats with `format.Node`.
+`(*hzutil.GoFile).AddImport` updates the same parsed file. The merge assumes
+that a plain import binds the last segment of its path. It does not read the
+declared package name of the imported package. An aliased import binds its
+explicit name. The merge reuses an existing path with the requested binding. A
+name bound to another path, or a required path with an incompatible alias,
+aborts the batch.
 
-When changing merge behavior, update the writer test `TestWriterMerge` (or equivalent), then update the generator test to reflect the new plan shape.
+When changing merge behavior, update the applicable writer tests, such as `TestWriteMergesGeneratedHandler`. Update the generator tests if the plan changes.
 
 ## Golden files
 

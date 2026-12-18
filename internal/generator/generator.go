@@ -1,14 +1,124 @@
 package generator
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"go/token"
+	"path"
+	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/victorzhuk/hz-openapi-gen/internal/hzutil"
 	"github.com/victorzhuk/hz-openapi-gen/internal/openapi"
 )
 
 const generatorModule = "github.com/victorzhuk/hz-openapi-gen"
+
+var ErrInvalidOption = errors.New("invalid option")
+
+var reservedHandlerImportNames = map[string]bool{
+	"context": true,
+	"app":     true,
+	"consts":  true,
+	"opid":    true,
+	"ctx":     true,
+	"c":       true,
+}
+
+func hasInvalidPathRune(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '"' || r == '\'' || r == '`' {
+			return true
+		}
+	}
+	return false
+}
+
+func validatePackageBase(base string) error {
+	if base == "" {
+		return nil
+	}
+	if !filepath.IsLocal(filepath.FromSlash(base)) {
+		return fmt.Errorf("%w: -package-base must be a relative path inside the output tree", ErrInvalidOption)
+	}
+	for _, seg := range strings.Split(base, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("%w: -package-base must not contain empty or traversal segments", ErrInvalidOption)
+		}
+		for _, r := range seg {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(".-+~_", r) {
+				return fmt.Errorf("%w: -package-base segments may only contain letters, digits, and . - + ~ _", ErrInvalidOption)
+			}
+		}
+	}
+	return nil
+}
+
+func hasEmptyPathSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidateOptions(opts Options) error {
+	if opts.HandlerMode != "" && opts.HandlerMode != HandlerModeStub && opts.HandlerMode != HandlerModeDelegate {
+		return fmt.Errorf("%w: unknown handler mode %q", ErrInvalidOption, opts.HandlerMode)
+	}
+	if opts.Module != "" && hasInvalidPathRune(opts.Module) {
+		return fmt.Errorf("%w: -module must not contain whitespace, quotes, or control characters", ErrInvalidOption)
+	}
+	if opts.Module != "" && hasEmptyPathSegment(opts.Module) {
+		return fmt.Errorf("%w: -module must not contain empty path segments", ErrInvalidOption)
+	}
+	if err := validatePackageBase(opts.PackageBase); err != nil {
+		return err
+	}
+	if opts.HandlerMode != HandlerModeDelegate {
+		return nil
+	}
+	if opts.DelegateImport == "" {
+		return fmt.Errorf("%w: -delegate-import is required in delegate mode", ErrInvalidOption)
+	}
+	if hasInvalidPathRune(opts.DelegateImport) {
+		return fmt.Errorf("%w: -delegate-import must not contain whitespace, quotes, or control characters", ErrInvalidOption)
+	}
+	if hasEmptyPathSegment(opts.DelegateImport) {
+		return fmt.Errorf("%w: -delegate-import must not contain empty path segments", ErrInvalidOption)
+	}
+	if opts.DelegatePackage == "" {
+		return fmt.Errorf("%w: -delegate-package is required in delegate mode", ErrInvalidOption)
+	}
+	if !token.IsIdentifier(opts.DelegatePackage) || opts.DelegatePackage == "_" {
+		return fmt.Errorf("%w: -delegate-package must be a valid Go identifier", ErrInvalidOption)
+	}
+	if reservedHandlerImportNames[opts.DelegatePackage] {
+		return fmt.Errorf("%w: -delegate-package %q is reserved", ErrInvalidOption, opts.DelegatePackage)
+	}
+	if opts.DelegateFunc == "" {
+		return fmt.Errorf("%w: -delegate-func is required in delegate mode", ErrInvalidOption)
+	}
+	if !token.IsIdentifier(opts.DelegateFunc) || !token.IsExported(opts.DelegateFunc) {
+		return fmt.Errorf("%w: -delegate-func must be an exported Go identifier", ErrInvalidOption)
+	}
+	if opts.Module != "" {
+		base := opts.PackageBase
+		if base == "" {
+			base = "biz"
+		}
+		opidImport := path.Join(opts.Module, base, "opid")
+		if opts.DelegateImport == opidImport {
+			return fmt.Errorf("%w: -delegate-import must differ from generated opid import %q", ErrInvalidOption, opidImport)
+		}
+	}
+	return nil
+}
 
 type WriteMode string
 
@@ -73,15 +183,29 @@ func routerStmt(method, hpath, fn string) string {
 	return fmt.Sprintf("h.Handle(%q, %q, handler.%s)", method, hpath, fn)
 }
 
+func ValidateOperations(spec openapi.SpecModel, mode HandlerMode) error {
+	if mode != HandlerModeDelegate {
+		return nil
+	}
+	for i := range spec.Operations {
+		op := &spec.Operations[i]
+		if op.OperationID == "" {
+			return fmt.Errorf("delegate mode requires operationId for operation %s %s", op.Method, op.OpenAPIPath)
+		}
+	}
+	return nil
+}
+
 func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
+	if err := ValidateOptions(opts); err != nil {
+		return nil, err
+	}
+	if opts.Module == "" {
+		return nil, fmt.Errorf("%w: -module is required", ErrInvalidOption)
+	}
 	// a zero mode takes the stub default
 	if opts.HandlerMode == "" {
 		opts.HandlerMode = HandlerModeStub
-	}
-	switch opts.HandlerMode {
-	case HandlerModeStub, HandlerModeDelegate:
-	default:
-		return nil, fmt.Errorf("unknown handler mode %q", opts.HandlerMode)
 	}
 
 	base := opts.PackageBase
@@ -89,13 +213,8 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 		base = "biz"
 	}
 
-	if opts.HandlerMode == HandlerModeDelegate {
-		for i := range spec.Operations {
-			op := &spec.Operations[i]
-			if op.OperationID == "" {
-				return nil, fmt.Errorf("delegate mode requires operationId for operation %s %s", op.Method, op.OpenAPIPath)
-			}
-		}
+	if err := ValidateOperations(spec, opts.HandlerMode); err != nil {
+		return nil, err
 	}
 
 	var files []GeneratedFile
@@ -146,23 +265,34 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 		if err != nil {
 			return nil, err
 		}
+		specArg := "-spec=" + opts.SpecPath
+		if quoted := quoteGenerateArg(specArg); quoted != specArg {
+			content = bytes.Replace(content, []byte(specArg), []byte(quoted), 1)
+		}
 		files = append(files, GeneratedFile{Path: "generate.go", Content: content, Kind: "generate", Mode: WriteCreate})
 	}
 
 	return files, nil
 }
 
+func quoteGenerateArg(arg string) string {
+	if strings.IndexFunc(arg, unicode.IsSpace) >= 0 {
+		return strconv.Quote(arg)
+	}
+	return arg
+}
+
 func goGenerateFlags(opts Options, base string) []string {
 	var flags []string
 	if base != "biz" {
-		flags = append(flags, "-package-base="+base)
+		flags = append(flags, quoteGenerateArg("-package-base="+base))
 	}
 	if opts.HandlerMode == HandlerModeDelegate {
 		flags = append(flags,
 			"-handler-mode=delegate",
-			"-delegate-import="+opts.DelegateImport,
-			"-delegate-package="+opts.DelegatePackage,
-			"-delegate-func="+opts.DelegateFunc,
+			quoteGenerateArg("-delegate-import="+opts.DelegateImport),
+			quoteGenerateArg("-delegate-package="+opts.DelegatePackage),
+			quoteGenerateArg("-delegate-func="+opts.DelegateFunc),
 		)
 	}
 	if opts.AllowMissingOperationID {

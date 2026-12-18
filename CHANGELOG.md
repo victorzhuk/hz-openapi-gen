@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Regeneration removes stale `DO NOT EDIT` Go files from the model directory and, in delegate mode, the handler directory. It keeps unmarked files and files with only the stub marker. A preserved stub that still references a model scheduled for removal blocks the entire run, even with `-force`. Dry runs list removals as `- <path>`.
+
+### Changed
+
+- The CLI and library apply the same option validation before generation, including output package paths and delegate settings.
+- Overwrite and merge markers must be complete line comments before `package`. A preceding build tag is allowed.
+
+### Fixed
+
+- `-h` and `--help` exit with status `0`. Positional arguments and invalid options exit with status `2`.
+- Stub merge uses the Go syntax tree to distinguish package-level handlers from methods and comments and to detect delegate comments inside function bodies. Unparseable handlers and conflicting imports abort the batch.
+
+### Security
+
+- Preflight checks the batch before changing generated files. Writes stay inside `-out` and use a temporary file and rename for atomic replacement of each file.
+
 ## [0.4.0] - 2026-12-18
 
 ### Fixed

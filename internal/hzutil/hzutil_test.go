@@ -20,17 +20,81 @@ func TestFormatGo(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestAddImportForContent(t *testing.T) {
-	src := []byte("package a\n\nfunc f() {}\n")
+func TestParseGoFileFunctionsAndMarkers(t *testing.T) {
+	src := []byte(`package a
 
-	out, changed, err := AddImportForContent(src, "", "fmt")
+func GetUser() {}
+
+func (s *Store) GetUserByID() {}
+
+func GetDelegate() {
+	println("}")
+	// delegated
+}
+
+func GetNoBody()
+
+func GetWrongMarker() {
+	// delegated extra
+}
+`)
+	g, err := ParseGoFile(src, "// delegated")
 	require.NoError(t, err)
-	assert.True(t, changed)
+	assert.True(t, g.HasFunction("GetUser"))
+	assert.False(t, g.HasFunction("GetUserByID"), "receiver methods are not package-level functions")
+	assert.True(t, g.HasFunction("GetDelegate"))
+	assert.True(t, g.HasFunction("GetNoBody"))
+	assert.False(t, g.HasFunction("GetUsers"))
+	assert.False(t, g.HasFunction("Missing"))
+	assert.True(t, g.FunctionHasMarker("GetDelegate"))
+	assert.False(t, g.FunctionHasMarker("GetWrongMarker"), "marker text must match the whole line comment")
+	assert.False(t, g.FunctionHasMarker("GetNoBody"))
+}
+
+func TestParseGoFileCommentAndMethodDoNotSuppressGeneration(t *testing.T) {
+	src := []byte(`package a
+
+// func GetUser(ctx context.Context) {}
+func (s *Store) GetUser() {}
+`)
+	g, err := ParseGoFile(src, "// delegated")
+	require.NoError(t, err)
+	assert.False(t, g.HasFunction("GetUser"))
+}
+
+func TestParseGoFileBracesInStringDoNotHideDelegateMarker(t *testing.T) {
+	src := []byte(`package a
+
+func GetUser() {
+	x := "}"
+	_ = x
+	// delegated
+}
+`)
+	g, err := ParseGoFile(src, "// delegated")
+	require.NoError(t, err)
+	assert.True(t, g.FunctionHasMarker("GetUser"))
+}
+
+func TestParseGoFileErrors(t *testing.T) {
+	_, err := ParseGoFile([]byte("package a\nfunc broken {"), "// delegated")
+	require.Error(t, err, "unparseable content must fail")
+}
+
+func TestGoFileAddImport(t *testing.T) {
+	src := []byte("package a\n\nfunc f() {}\n")
+	g, err := ParseGoFile(src, "")
+	require.NoError(t, err)
+	require.NoError(t, g.AddImport("", "fmt"))
+	out, err := g.Source()
+	require.NoError(t, err)
 	assert.Contains(t, string(out), `"fmt"`)
 
-	again, changed, err := AddImportForContent(out, "", "fmt")
+	g2, err := ParseGoFile(out, "")
 	require.NoError(t, err)
-	assert.False(t, changed, "the same alias+path pair must report unchanged")
+	require.NoError(t, g2.AddImport("", "fmt"), "the same alias+path pair must be accepted")
+	again, err := g2.Source()
+	require.NoError(t, err)
 	assert.Equal(t, string(out), string(again))
 
 	cases := []struct {
@@ -38,58 +102,49 @@ func TestAddImportForContent(t *testing.T) {
 		src      string
 		alias    string
 		path     string
-		changed  bool
 		contains string
 	}{
 		{
-			name:    "legacy alias satisfies unnamed request",
-			src:     "package a\n\nimport model \"example.com/svc/biz/model\"\n\nvar _ model.T\n",
-			alias:   "",
-			path:    "example.com/svc/biz/model",
-			changed: false,
+			name:  "legacy alias satisfies unnamed request",
+			src:   "package a\n\nimport model \"example.com/svc/biz/model\"\n\nvar _ model.T\n",
+			alias: "",
+			path:  "example.com/svc/biz/model",
 		},
 		{
-			name:    "plain import satisfies same-name alias request",
-			src:     "package a\n\nimport \"example.com/svc/biz/model\"\n\nvar _ model.T\n",
-			alias:   "model",
-			path:    "example.com/svc/biz/model",
-			changed: false,
+			name:  "plain import satisfies same-name alias request",
+			src:   "package a\n\nimport \"example.com/svc/biz/model\"\n\nvar _ model.T\n",
+			alias: "model",
+			path:  "example.com/svc/biz/model",
 		},
 		{
-			name:     "different alias is still added",
-			src:      "package a\n\nimport \"fmt\"\n\nfunc f() { fmt.Println() }\n",
-			alias:    "f",
-			path:     "fmt",
-			changed:  true,
-			contains: `f "fmt"`,
+			name:     "different path with same name conflicts",
+			src:      "package a\n\nimport model \"example.com/other/model\"\n\nvar _ model.T\n",
+			alias:    "model",
+			path:     "example.com/svc/biz/model",
+			contains: "model",
+		},
+		{
+			name:     "same path with incompatible alias conflicts",
+			src:      "package a\n\nimport m \"example.com/svc/biz/model\"\n\nvar _ m.T\n",
+			alias:    "model",
+			path:     "example.com/svc/biz/model",
+			contains: "example.com/svc/biz/model",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out, changed, err := AddImportForContent([]byte(tc.src), tc.alias, tc.path)
+			g, err := ParseGoFile([]byte(tc.src), "")
 			require.NoError(t, err)
-			assert.Equal(t, tc.changed, changed)
-			if tc.changed {
-				assert.Contains(t, string(out), tc.contains)
+			err = g.AddImport(tc.alias, tc.path)
+			if tc.contains != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.contains)
 				return
 			}
+			require.NoError(t, err)
+			out, err := g.Source()
+			require.NoError(t, err)
 			assert.Equal(t, tc.src, string(out))
 		})
 	}
-
-	_, _, err = AddImportForContent([]byte("func broken {"), "", "fmt")
-	require.Error(t, err, "unparseable content must fail, not be silently passed back")
-}
-
-func TestHasGoFunction(t *testing.T) {
-	src := []byte(`package a
-
-func GetUser(ctx context.Context) {}
-
-func (s *Store) GetUserByID(id string) {}
-`)
-	assert.True(t, HasGoFunction(src, "GetUser"))
-	assert.True(t, HasGoFunction(src, "GetUserByID"))
-	assert.False(t, HasGoFunction(src, "GetUsers"), "a name that is a prefix of another must not match")
-	assert.False(t, HasGoFunction(src, "Missing"))
 }

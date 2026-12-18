@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
-	"regexp"
 	"runtime/debug"
+	"sort"
+	"strings"
 
 	"github.com/victorzhuk/hz-openapi-gen/internal/diag"
 	"github.com/victorzhuk/hz-openapi-gen/internal/generator"
@@ -60,13 +62,41 @@ type config struct {
 	delegateFunc       string
 }
 
-func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+type usageError struct {
+	err error
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func (e usageError) Error() string { return e.err.Error() }
+
+func (e usageError) Unwrap() error { return e.err }
+
+func main() {
+	os.Exit(exitCode(run(os.Args[1:], os.Stdout, os.Stderr)))
+}
+
+func exitCode(err error) int {
+	if err == nil {
+		return exitOK
+	}
+	var ue usageError
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return exitOK
+	case errors.As(err, &ue):
+		return exitUsage
+	case errors.Is(err, generator.ErrInvalidOption):
+		return exitUsage
+	case errors.Is(err, writer.ErrUnsafeOverwrite):
+		return exitUnsafeWrite
+	default:
+		return exitError
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("hz-openapi-gen", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {}
 	var cfg config
 	var showVersion bool
 	fs.StringVar(&cfg.specPath, "spec", "", "path to the OpenAPI 3.x YAML/JSON file (required)")
@@ -84,74 +114,67 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&cfg.delegateImport, "delegate-import", "", "import path for the delegate package (required in delegate mode)")
 	fs.StringVar(&cfg.delegatePackage, "delegate-package", "", "package alias/name for the delegate import (required in delegate mode)")
 	fs.StringVar(&cfg.delegateFunc, "delegate-func", "", "delegate function name (required in delegate mode)")
-	fs.Usage = func() { usage(stderr, fs) }
 
 	if err := fs.Parse(args); err != nil {
-		return exitUsage
+		if errors.Is(err, flag.ErrHelp) {
+			usage(stdout, fs)
+			return fmt.Errorf("parse flags: %w", err)
+		}
+		usage(stderr, fs)
+		return usageError{err}
+	}
+	if fs.NArg() > 0 {
+		err := fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
+		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
+		usage(stderr, fs)
+		return usageError{err}
 	}
 	if showVersion {
 		fmt.Fprintln(stdout, "hz-openapi-gen "+resolveVersion())
-		return exitOK
-	}
-	if cfg.specPath == "" {
-		fmt.Fprintln(stderr, "hz-openapi-gen: -spec is required")
-		usage(stderr, fs)
-		return exitUsage
-	}
-	if cfg.module == "" && !cfg.validateOnly {
-		fmt.Fprintln(stderr, "hz-openapi-gen: -module is required (unless -validate-only)")
-		usage(stderr, fs)
-		return exitUsage
+		return nil
 	}
 
 	mode := generator.HandlerMode(cfg.handlerMode)
-	switch mode {
-	case generator.HandlerModeStub, generator.HandlerModeDelegate:
-	default:
-		fmt.Fprintln(stderr, "hz-openapi-gen: -handler-mode must be stub or delegate")
-		usage(stderr, fs)
-		return exitUsage
+	opts := generator.Options{
+		Module:                  cfg.module,
+		PackageBase:             cfg.packageBase,
+		GenerateMain:            cfg.generateMain,
+		GenerateGoGenerate:      cfg.generateGoGenerate,
+		HandlerMode:             mode,
+		DelegateImport:          cfg.delegateImport,
+		DelegatePackage:         cfg.delegatePackage,
+		DelegateFunc:            cfg.delegateFunc,
+		AllowMissingOperationID: !cfg.strict,
 	}
-
-	if mode == generator.HandlerModeDelegate {
-		if cfg.delegateImport == "" {
-			fmt.Fprintln(stderr, "hz-openapi-gen: -delegate-import is required in delegate mode")
-			usage(stderr, fs)
-			return exitUsage
-		}
-		if cfg.delegateFunc == "" {
-			fmt.Fprintln(stderr, "hz-openapi-gen: -delegate-func is required in delegate mode")
-			usage(stderr, fs)
-			return exitUsage
-		}
-		if !isIdentifier(cfg.delegatePackage) {
-			fmt.Fprintln(stderr, "hz-openapi-gen: -delegate-package must be a valid Go identifier")
-			usage(stderr, fs)
-			return exitUsage
-		}
-		if !isIdentifier(cfg.delegateFunc) {
-			fmt.Fprintln(stderr, "hz-openapi-gen: -delegate-func must be a valid Go identifier")
-			usage(stderr, fs)
-			return exitUsage
-		}
-		switch cfg.delegatePackage {
-		case "context", "app", "consts", "opid", "ctx", "c":
-			fmt.Fprintf(stderr, "hz-openapi-gen: -delegate-package %q is reserved\n", cfg.delegatePackage)
-			usage(stderr, fs)
-			return exitUsage
-		}
+	if err := generator.ValidateOptions(opts); err != nil {
+		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
+		usage(stderr, fs)
+		return fmt.Errorf("validate options: %w", err)
+	}
+	if cfg.specPath == "" {
+		err := errors.New("-spec is required")
+		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
+		usage(stderr, fs)
+		return usageError{err}
+	}
+	if cfg.module == "" && !cfg.validateOnly {
+		err := errors.New("-module is required (unless -validate-only)")
+		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
+		usage(stderr, fs)
+		return usageError{err}
 	}
 
 	data, err := os.ReadFile(cfg.specPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "hz-openapi-gen: read spec: %v\n", err)
-		return exitError
+		err = fmt.Errorf("read spec: %w", err)
+		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
+		return err
 	}
 
 	doc, err := openapi.Load(data)
 	if err != nil {
 		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
-		return exitError
+		return fmt.Errorf("load spec: %w", err)
 	}
 
 	var diags diag.Set
@@ -160,55 +183,62 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if cfg.validateOnly {
 		diags.Report(stderr)
 		if diags.HasErrors() {
-			return exitError
+			return errors.New("validation failed")
+		}
+		if err := generator.ValidateOperations(spec, mode); err != nil {
+			fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
+			return fmt.Errorf("validate operations: %w", err)
 		}
 		fmt.Fprintf(stdout, "validation passed: %d operations, %d schemas, %d warnings\n",
 			len(spec.Operations), len(spec.Models), len(diags.Warnings()))
-		return exitOK
+		return nil
 	}
 
 	diags.Report(stderr)
 	if diags.HasErrors() {
-		return exitError
+		return errors.New("validation failed")
 	}
 
 	specPath, err := specFromOutDir(cfg.specPath, cfg.outDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "hz-openapi-gen: resolve spec path: %v\n", err)
-		return exitError
+		err = fmt.Errorf("resolve spec path: %w", err)
+		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
+		return err
+	}
+	opts.SpecPath = specPath
+
+	files, err := generator.Generate(spec, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
+		return fmt.Errorf("generate files: %w", err)
 	}
 
-	files, err := generator.Generate(spec, generator.Options{
-		Module:                  cfg.module,
-		PackageBase:             cfg.packageBase,
-		SpecPath:                specPath,
-		GenerateMain:            cfg.generateMain,
-		GenerateGoGenerate:      cfg.generateGoGenerate,
-		HandlerMode:             mode,
-		DelegateImport:          cfg.delegateImport,
-		DelegatePackage:         cfg.delegatePackage,
-		DelegateFunc:            cfg.delegateFunc,
-		AllowMissingOperationID: !cfg.strict,
+	base := cfg.packageBase
+	if base == "" {
+		base = "biz"
+	}
+	owned := []string{path.Join(base, "model")}
+	if mode == generator.HandlerModeDelegate {
+		owned = append(owned, path.Join(base, "handler"))
+	}
+	res, err := writer.Write(files, writer.Options{
+		OutDir:         cfg.outDir,
+		DryRun:         cfg.dryRun,
+		Force:          cfg.force,
+		OwnedCoverDirs: owned,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
-		return exitError
-	}
-
-	res, err := writer.Write(files, writer.Options{OutDir: cfg.outDir, DryRun: cfg.dryRun, Force: cfg.force})
-	if err != nil {
-		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
-		if errors.Is(err, writer.ErrUnsafeOverwrite) {
-			return exitUnsafeWrite
-		}
-		return exitError
+		return fmt.Errorf("write files: %w", err)
 	}
 
 	reportResult(stdout, stderr, cfg, spec, res)
-	return exitOK
+	return nil
 }
 
 func reportResult(stdout, stderr io.Writer, cfg config, spec openapi.SpecModel, res writer.Result) {
+	sort.Strings(res.Removed)
+
 	fmt.Fprintf(stdout, "hz-openapi-gen: loaded %s\n", cfg.specPath)
 	fmt.Fprintf(stdout, "hz-openapi-gen: extracted %d operations, %d schemas\n", len(spec.Operations), len(spec.Models))
 
@@ -227,6 +257,12 @@ func reportResult(stdout, stderr io.Writer, cfg config, spec openapi.SpecModel, 
 		for _, p := range res.Skipped {
 			fmt.Fprintf(stdout, "  (skip) %s\n", p)
 		}
+		for _, p := range res.Removed {
+			fmt.Fprintf(stdout, "  - %s\n", p)
+		}
+		for _, w := range res.Warnings {
+			fmt.Fprintf(stderr, "hz-openapi-gen: warning: %s\n", w)
+		}
 		return
 	}
 
@@ -238,6 +274,9 @@ func reportResult(stdout, stderr io.Writer, cfg config, spec openapi.SpecModel, 
 	}
 	for _, p := range res.Skipped {
 		fmt.Fprintf(stdout, "hz-openapi-gen: skipped %s (exists, not generated)\n", p)
+	}
+	for _, p := range res.Removed {
+		fmt.Fprintf(stdout, "hz-openapi-gen: removed %s\n", p)
 	}
 	for _, w := range res.Warnings {
 		fmt.Fprintf(stderr, "hz-openapi-gen: warning: %s\n", w)
@@ -252,6 +291,7 @@ func usage(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprintln(w, "  hz-openapi-gen -spec=api/openapi.yaml -out=. -module=example.com/service")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Flags:")
+	fs.SetOutput(w)
 	fs.PrintDefaults()
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Examples:")
@@ -263,7 +303,7 @@ func usage(w io.Writer, fs *flag.FlagSet) {
 
 func specFromOutDir(specPath, outDir string) (string, error) {
 	if filepath.IsAbs(specPath) {
-		return specPath, nil
+		return filepath.ToSlash(specPath), nil
 	}
 	absOut, err := filepath.Abs(outDir)
 	if err != nil {
@@ -277,11 +317,5 @@ func specFromOutDir(specPath, outDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("rebase spec path %s onto %s: %w", specPath, outDir, err)
 	}
-	return rel, nil
-}
-
-var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-func isIdentifier(s string) bool {
-	return identRe.MatchString(s)
+	return filepath.ToSlash(rel), nil
 }

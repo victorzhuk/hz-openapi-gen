@@ -3,12 +3,13 @@ package hzutil
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
 	"go/format"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 
 	"golang.org/x/tools/go/ast/astutil"
@@ -25,57 +26,115 @@ func FormatGo(filename string, src []byte) ([]byte, error) {
 	return formatted, nil
 }
 
-// AddImportForContent adds an import to a Go source file and returns the new
-// content and whether it changed. An import whose alias and path are both
-// already present is reported as unchanged, not an error.
-func AddImportForContent(fileContent []byte, alias, importPath string) (newContent []byte, changed bool, err error) {
+// GoFile holds one parsed Go source file so imports, package-level
+// declarations and delegate markers can be inspected in a single pass.
+type GoFile struct {
+	fset      *token.FileSet
+	file      *ast.File
+	functions map[string]bool
+	marked    map[string]bool
+	imports   map[string]string
+	bindings  map[string]string
+}
+
+// ParseGoFile parses src once and records package-level functions, functions
+// whose body contains the exact line comment delegateMarker, and imports.
+func ParseGoFile(src []byte, delegateMarker string) (*GoFile, error) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", fileContent, parser.ParseComments)
+	file, err := parser.ParseFile(fset, "", src, parser.ParseComments)
 	if err != nil {
-		return nil, false, fmt.Errorf("parse: %w", err)
+		return nil, fmt.Errorf("parse: %w", err)
 	}
-	// A second import of the same path is a compile error, even when the
-	// qualifier differs. Treat the import as present when an existing import
-	// of that path binds the same name.
-	if want := importBinding(alias, importPath); want != "" {
-		for _, imp := range f.Imports {
-			p, unquoteErr := strconv.Unquote(imp.Path.Value)
-			if unquoteErr != nil || p != importPath {
-				continue
-			}
-			if imp.Name == nil {
-				if path.Base(p) == want {
-					return fileContent, false, nil
+	g := &GoFile{
+		fset:      fset,
+		file:      file,
+		functions: make(map[string]bool),
+		marked:    make(map[string]bool),
+		imports:   make(map[string]string),
+		bindings:  make(map[string]string),
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil {
+			continue
+		}
+		name := fn.Name.Name
+		g.functions[name] = true
+		if fn.Body == nil || delegateMarker == "" {
+			continue
+		}
+		for _, group := range file.Comments {
+			for _, comment := range group.List {
+				if comment.Text != delegateMarker {
+					continue
 				}
-				continue
-			}
-			if imp.Name.Name == want {
-				return fileContent, false, nil
+				if comment.Pos() >= fn.Body.Pos() && comment.End() <= fn.Body.End() {
+					g.marked[name] = true
+				}
 			}
 		}
 	}
-	if !astutil.AddNamedImport(fset, f, alias, importPath) {
-		return fileContent, false, nil
+	for _, imp := range file.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		binding := path.Base(p)
+		if imp.Name != nil {
+			binding = imp.Name.Name
+		}
+		g.imports[p] = binding
+		if binding != "_" && binding != "." {
+			g.bindings[binding] = p
+		}
 	}
+	return g, nil
+}
+
+// HasFunction reports whether a package-level function with name exists.
+func (g *GoFile) HasFunction(name string) bool {
+	return g.functions[name]
+}
+
+// FunctionHasMarker reports whether the package-level function body contains
+// the exact delegate marker line comment.
+func (g *GoFile) FunctionHasMarker(name string) bool {
+	return g.marked[name]
+}
+
+// AddImport adds importPath with alias unless it is already bound to the same
+// name. A conflicting binding or path returns an error naming the conflict.
+func (g *GoFile) AddImport(alias, importPath string) error {
+	desired := alias
+	if desired == "" {
+		desired = path.Base(importPath)
+	}
+	if existing, ok := g.imports[importPath]; ok {
+		if existing == desired {
+			return nil
+		}
+		return fmt.Errorf("import %q is bound to %q, conflicting binding %q", importPath, existing, desired)
+	}
+	if desired != "_" && desired != "." {
+		if existingPath, ok := g.bindings[desired]; ok && existingPath != importPath {
+			return fmt.Errorf("import name %q is bound to %q, conflicting import %q", desired, existingPath, importPath)
+		}
+	}
+	if !astutil.AddNamedImport(g.fset, g.file, alias, importPath) {
+		return fmt.Errorf("import %q conflicts with an existing import", importPath)
+	}
+	g.imports[importPath] = desired
+	if desired != "_" && desired != "." {
+		g.bindings[desired] = importPath
+	}
+	return nil
+}
+
+// Source prints the modified AST without running a separate format pass.
+func (g *GoFile) Source() ([]byte, error) {
 	var buf bytes.Buffer
-	if err := format.Node(&buf, fset, f); err != nil {
-		return nil, false, fmt.Errorf("format after import: %w", err)
+	if err := printer.Fprint(&buf, g.fset, g.file); err != nil {
+		return nil, fmt.Errorf("print Go file: %w", err)
 	}
-	return buf.Bytes(), true, nil
-}
-
-func importBinding(alias, importPath string) string {
-	if alias == "" {
-		return path.Base(importPath)
-	}
-	if alias == "_" || alias == "." {
-		return ""
-	}
-	return alias
-}
-
-func HasGoFunction(src []byte, name string) bool {
-	quoted := regexp.QuoteMeta(name)
-	pat := `func\s+(\([^)]*\)\s+)?` + quoted + `\s*\(`
-	return regexp.MustCompile(pat).Match(src)
+	return buf.Bytes(), nil
 }

@@ -2,12 +2,20 @@ package writer
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/victorzhuk/hz-openapi-gen/internal/generator"
 	"github.com/victorzhuk/hz-openapi-gen/internal/hzutil"
@@ -15,10 +23,17 @@ import (
 
 var ErrUnsafeOverwrite = errors.New("unsafe overwrite prevented")
 
+var errDryRunNoRoot = errors.New("output root missing in dry-run mode")
+
+var renameRoot = func(root *os.Root, oldname, newname string) error {
+	return root.Rename(oldname, newname)
+}
+
 type Options struct {
-	OutDir string
-	DryRun bool
-	Force  bool
+	OutDir         string
+	DryRun         bool
+	Force          bool
+	OwnedCoverDirs []string
 }
 
 type Result struct {
@@ -26,171 +41,601 @@ type Result struct {
 	Changed   []string
 	Unchanged []string
 	Skipped   []string
+	Removed   []string
 	Warnings  []string
 }
 
+type preparedFile struct {
+	rel   string
+	relOS string
+	file  generator.GeneratedFile
+}
+
 type plannedWrite struct {
-	abs     string
+	rel     string
+	relOS   string
 	content []byte
 }
 
-func Write(files []generator.GeneratedFile, opts Options) (Result, error) {
-	var res Result
-	var writes []plannedWrite
+type removal struct {
+	rel   string
+	relOS string
+}
 
+type ownedDir struct {
+	rel   string
+	relOS string
+}
+
+func Write(files []generator.GeneratedFile, opts Options) (res Result, retErr error) {
+	plans := make([]preparedFile, 0, len(files))
+	seen := make(map[string]struct{}, len(files))
 	for _, f := range files {
-		abs := filepath.Join(opts.OutDir, filepath.FromSlash(f.Path))
-		existing, err := os.ReadFile(abs) //nolint:gosec // path from configured output directory
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return res, fmt.Errorf("read %s: %w", f.Path, err)
+		rawOS := filepath.FromSlash(f.Path)
+		if !filepath.IsLocal(rawOS) {
+			return res, fmt.Errorf("path %q escapes output directory", f.Path)
 		}
-		exists := err == nil
-
+		relOS := filepath.Clean(rawOS)
+		rel := filepath.ToSlash(relOS)
+		if _, ok := seen[rel]; ok {
+			return res, fmt.Errorf("duplicate target path %q", f.Path)
+		}
+		seen[rel] = struct{}{}
 		switch f.Mode {
-		case generator.WriteCover:
-			if exists && !opts.Force && !hasMarker(existing, generator.DoNotEditMarker) && !hasMarker(existing, generator.GeneratedMarker) {
-				return res, fmt.Errorf("%w: %s does not contain %q", ErrUnsafeOverwrite, f.Path, generator.DoNotEditMarker)
-			}
-			if exists && bytes.Equal(existing, f.Content) {
-				res.Unchanged = append(res.Unchanged, f.Path)
-				continue
-			}
-			if exists {
-				res.Changed = append(res.Changed, f.Path)
-			} else {
-				res.Added = append(res.Added, f.Path)
-			}
-			writes = append(writes, plannedWrite{abs: abs, content: f.Content})
-
-		case generator.WriteCreate:
-			if exists {
-				res.Skipped = append(res.Skipped, f.Path)
-				continue
-			}
-			res.Added = append(res.Added, f.Path)
-			writes = append(writes, plannedWrite{abs: abs, content: f.Content})
-
+		case generator.WriteCover, generator.WriteCreate:
 		case generator.WriteMerge:
-			if !exists {
-				res.Added = append(res.Added, f.Path)
-				writes = append(writes, plannedWrite{abs: abs, content: f.Content})
-				continue
-			}
-			if !opts.Force && !hasMarker(existing, generator.GeneratedMarker) {
-				return res, fmt.Errorf("%w: %s does not contain %q", ErrUnsafeOverwrite, f.Path, generator.GeneratedMarker)
-			}
 			if f.Merge == nil {
 				return res, fmt.Errorf("merge plan missing for %s", f.Path)
 			}
-			for _, fn := range f.Merge.Functions {
-				if hzutil.HasGoFunction(existing, fn.Name) && funcHasDelegateMarker(existing, fn.Name) {
-					res.Warnings = append(res.Warnings, fmt.Sprintf("handler %s: existing function %s was generated in delegate mode and was not replaced", f.Path, fn.Name))
-				}
-			}
-			merged, changed, err := mergeGoFile(existing, f.Merge)
-			if err != nil {
-				return res, fmt.Errorf("merge %s: %w", f.Path, err)
-			}
-			if !changed {
-				res.Unchanged = append(res.Unchanged, f.Path)
-				continue
-			}
-			res.Changed = append(res.Changed, f.Path)
-			writes = append(writes, plannedWrite{abs: abs, content: merged})
-
 		default:
 			return res, fmt.Errorf("unknown write mode %q for %s", f.Mode, f.Path)
+		}
+		plans = append(plans, preparedFile{rel: rel, relOS: relOS, file: f})
+	}
+
+	owned := make([]ownedDir, 0, len(opts.OwnedCoverDirs))
+	for _, dir := range opts.OwnedCoverDirs {
+		rawOS := filepath.FromSlash(dir)
+		if !filepath.IsLocal(rawOS) {
+			return res, fmt.Errorf("owned directory %q escapes output directory", dir)
+		}
+		relOS := filepath.Clean(rawOS)
+		owned = append(owned, ownedDir{rel: filepath.ToSlash(relOS), relOS: relOS})
+	}
+
+	root, err := openOutputRoot(opts)
+	if err != nil && !errors.Is(err, errDryRunNoRoot) {
+		return res, err
+	}
+	if root != nil {
+		defer func() {
+			if closeErr := root.Close(); closeErr != nil && retErr == nil {
+				retErr = fmt.Errorf("close output root: %w", closeErr)
+			}
+		}()
+	}
+
+	handlerDirs := make(map[string]struct{})
+	for _, pf := range plans {
+		if pf.file.Kind == "handler" || pf.file.Mode == generator.WriteMerge {
+			handlerDirs[path.Dir(pf.rel)] = struct{}{}
+		}
+	}
+	for _, od := range owned {
+		switch path.Base(od.rel) {
+		case "handler":
+			handlerDirs[od.rel] = struct{}{}
+		case "model":
+			handlerDirs[path.Join(path.Dir(od.rel), "handler")] = struct{}{}
+		}
+	}
+
+	if root != nil {
+		for _, pf := range plans {
+			if err := rejectSymlinkComponents(root, pf.relOS); err != nil {
+				return res, fmt.Errorf("inspect %s: %w", pf.rel, err)
+			}
+		}
+	}
+
+	var writes []plannedWrite
+	plannedModes := make(map[string]generator.WriteMode, len(plans))
+	for _, pf := range plans {
+		f := pf.file
+		plannedModes[pf.rel] = f.Mode
+		existing, exists, readErr := readUnderRoot(root, pf.relOS)
+		if readErr != nil {
+			return res, fmt.Errorf("read %s: %w", pf.rel, readErr)
+		}
+
+		switch f.Mode {
+		case generator.WriteCover:
+			if exists && !opts.Force && !hasMarker(existing, generator.GeneratedMarker) {
+				return res, fmt.Errorf("%w: %s does not contain %q", ErrUnsafeOverwrite, pf.rel, generator.DoNotEditMarker)
+			}
+			if exists && bytes.Equal(existing, f.Content) {
+				res.Unchanged = append(res.Unchanged, pf.rel)
+				continue
+			}
+			if exists {
+				res.Changed = append(res.Changed, pf.rel)
+			} else {
+				res.Added = append(res.Added, pf.rel)
+			}
+			writes = append(writes, plannedWrite{rel: pf.rel, relOS: pf.relOS, content: f.Content})
+
+		case generator.WriteCreate:
+			if exists {
+				res.Skipped = append(res.Skipped, pf.rel)
+				continue
+			}
+			res.Added = append(res.Added, pf.rel)
+			writes = append(writes, plannedWrite{rel: pf.rel, relOS: pf.relOS, content: f.Content})
+
+		case generator.WriteMerge:
+			if !exists {
+				res.Added = append(res.Added, pf.rel)
+				writes = append(writes, plannedWrite{rel: pf.rel, relOS: pf.relOS, content: f.Content})
+				continue
+			}
+			if !opts.Force && !hasMarker(existing, generator.GeneratedMarker) {
+				return res, fmt.Errorf("%w: %s does not contain %q", ErrUnsafeOverwrite, pf.rel, generator.GeneratedMarker)
+			}
+			parsed, parseErr := hzutil.ParseGoFile(existing, generator.DelegateMarker)
+			if parseErr != nil {
+				return res, fmt.Errorf("parse %s: %w", pf.rel, parseErr)
+			}
+			for _, fn := range f.Merge.Functions {
+				if parsed.HasFunction(fn.Name) && parsed.FunctionHasMarker(fn.Name) {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("handler %s: existing function %s was generated in delegate mode and was not replaced", pf.rel, fn.Name))
+				}
+			}
+			merged, changed, mergeErr := mergeGoFile(parsed, f.Merge)
+			if mergeErr != nil {
+				return res, fmt.Errorf("merge %s: %w", pf.rel, mergeErr)
+			}
+			if !changed {
+				res.Unchanged = append(res.Unchanged, pf.rel)
+				continue
+			}
+			res.Changed = append(res.Changed, pf.rel)
+			writes = append(writes, plannedWrite{rel: pf.rel, relOS: pf.relOS, content: merged})
+		}
+	}
+
+	removals, staleModels, err := planRemovals(root, owned, handlerDirs, seen)
+	if err != nil {
+		return res, err
+	}
+	if len(staleModels) > 0 {
+		if err := checkPreservedStubs(root, handlerDirs, plannedModes, staleModels); err != nil {
+			return res, err
 		}
 	}
 
 	if !opts.DryRun {
 		for _, w := range writes {
-			if err := os.MkdirAll(filepath.Dir(w.abs), 0o755); err != nil { //nolint:gosec // wide permissions required for generated output directory
-				return res, fmt.Errorf("create dir for %s: %w", w.abs, err)
+			if err := writeAtomic(root, w); err != nil {
+				return res, err
 			}
-			if err := os.WriteFile(w.abs, w.content, 0o644); err != nil { //nolint:gosec // generated files are not executable
-				return res, fmt.Errorf("write %s: %w", w.abs, err)
+		}
+		for _, r := range removals {
+			if err := root.Remove(r.relOS); err != nil {
+				return res, fmt.Errorf("remove %s: %w", r.rel, err)
 			}
 		}
 	}
 
+	for _, r := range removals {
+		res.Removed = append(res.Removed, r.rel)
+	}
 	sort.Strings(res.Added)
 	sort.Strings(res.Changed)
 	sort.Strings(res.Unchanged)
 	sort.Strings(res.Skipped)
+	sort.Strings(res.Removed)
 	sort.Strings(res.Warnings)
 	return res, nil
 }
 
-func hasMarker(content []byte, marker string) bool {
-	head := content
-	if nl := bytes.IndexByte(content, '\n'); nl >= 0 {
-		head = content[:nl]
+func openOutputRoot(opts Options) (*os.Root, error) {
+	root, err := os.OpenRoot(opts.OutDir)
+	if err == nil {
+		return root, nil
 	}
-	return bytes.Contains(head, []byte(marker))
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("open output root: %w", err)
+	}
+	if opts.DryRun {
+		return nil, errDryRunNoRoot
+	}
+	if err := os.MkdirAll(opts.OutDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create output root: %w", err)
+	}
+	root, err = os.OpenRoot(opts.OutDir)
+	if err != nil {
+		return nil, fmt.Errorf("open output root: %w", err)
+	}
+	return root, nil
 }
 
-func funcHasDelegateMarker(src []byte, name string) bool {
-	start := bytes.Index(src, []byte("func "+name+"("))
-	if start < 0 {
-		return false
+func readUnderRoot(root *os.Root, relOS string) (content []byte, exists bool, err error) {
+	if root == nil {
+		return nil, false, nil
 	}
-	depth := 0
-	for i := start; i < len(src); i++ {
-		switch src[i] {
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return bytes.Contains(src[start:i+1], []byte(generator.DelegateMarker))
+	content, err = root.ReadFile(relOS)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read %s: %w", filepath.ToSlash(relOS), err)
+	}
+	return content, true, nil
+}
+
+func writeAtomic(root *os.Root, w plannedWrite) (retErr error) {
+	dir := filepath.Dir(w.relOS)
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create dir for %s: %w", w.rel, err)
+	}
+	tmpName, tmpFile, err := createTemp(root, dir, filepath.Base(w.relOS))
+	if err != nil {
+		return fmt.Errorf("create temp for %s: %w", w.rel, err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			if removeErr := root.Remove(tmpName); removeErr != nil && retErr == nil {
+				retErr = fmt.Errorf("remove temp for %s: %w", w.rel, removeErr)
 			}
 		}
+	}()
+	if _, err := tmpFile.Write(w.content); err != nil {
+		if closeErr := tmpFile.Close(); closeErr != nil {
+			return fmt.Errorf("write %s: %w (close: %w)", w.rel, err, closeErr)
+		}
+		return fmt.Errorf("write %s: %w", w.rel, err)
 	}
-	return false
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("close temp for %s: %w", w.rel, err)
+	}
+	if err := renameRoot(root, tmpName, w.relOS); err != nil {
+		return fmt.Errorf("replace %s: %w", w.rel, err)
+	}
+	cleanup = false
+	return nil
 }
 
-func mergeGoFile(existing []byte, plan *generator.GoMergePlan) (result []byte, changed bool, err error) {
+func createTemp(root *os.Root, dir, base string) (string, *os.File, error) {
+	for range 10 {
+		var random [8]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return "", nil, fmt.Errorf("generate temporary name: %w", err)
+		}
+		name := filepath.Join(dir, fmt.Sprintf(".%s.hztmp-%x", base, random[:]))
+		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			return name, f, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", nil, fmt.Errorf("create temporary file %s: %w", name, err)
+		}
+	}
+	return "", nil, errors.New("temporary file name collision")
+}
+
+func hasMarker(content []byte, marker string) bool {
+	fset := token.NewFileSet()
+	file := fset.AddFile("", fset.Base(), len(content))
+	var s scanner.Scanner
+	s.Init(file, content, nil, scanner.ScanComments)
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF || tok == token.PACKAGE {
+			return false
+		}
+		if tok != token.COMMENT || !strings.HasPrefix(lit, "//") {
+			continue
+		}
+		offset := file.Offset(pos)
+		if offset > 0 && content[offset-1] != '\n' {
+			continue
+		}
+		if lit == marker {
+			return true
+		}
+		if marker == generator.GeneratedMarker && lit == generator.DoNotEditMarker {
+			return true
+		}
+	}
+}
+
+func mergeGoFile(g *hzutil.GoFile, plan *generator.GoMergePlan) (result []byte, changed bool, err error) {
 	if plan == nil {
 		return nil, false, errors.New("merge plan is nil")
 	}
 
-	merged := make([]byte, 0, len(existing)+4096)
-	merged = append(merged, existing...)
-
+	var snippets [][]byte
 	for _, fn := range plan.Functions {
-		if hzutil.HasGoFunction(merged, fn.Name) {
+		if g.HasFunction(fn.Name) {
 			continue
 		}
-
 		for _, imp := range fn.Imports {
-			var addErr error
-			merged, _, addErr = hzutil.AddImportForContent(merged, imp.Alias, imp.Path)
-			if addErr != nil {
-				return nil, false, fmt.Errorf("add import %q for %s: %w", imp.Path, fn.Name, addErr)
+			if err := g.AddImport(imp.Alias, imp.Path); err != nil {
+				return nil, false, fmt.Errorf("add import %q for %s: %w", imp.Path, fn.Name, err)
 			}
 		}
-
-		if len(merged) > 0 && merged[len(merged)-1] != '\n' {
-			merged = append(merged, '\n')
-		}
-		merged = append(merged, '\n')
-		merged = append(merged, fn.Content...)
-		if len(fn.Content) > 0 && fn.Content[len(fn.Content)-1] != '\n' {
-			merged = append(merged, '\n')
-		}
-
+		snippets = append(snippets, fn.Content)
 		changed = true
 	}
-
 	if !changed {
 		return nil, false, nil
 	}
 
-	formatted, fmtErr := hzutil.FormatGo("handler.go", merged)
-	if fmtErr != nil {
-		return nil, false, fmt.Errorf("format merged handler: %w", fmtErr)
+	src, err := g.Source()
+	if err != nil {
+		return nil, false, fmt.Errorf("render merged handler: %w", err)
+	}
+	merged := make([]byte, 0, len(src)+4096)
+	merged = append(merged, src...)
+	for _, snippet := range snippets {
+		if len(merged) > 0 && merged[len(merged)-1] != '\n' {
+			merged = append(merged, '\n')
+		}
+		merged = append(merged, '\n')
+		merged = append(merged, snippet...)
+		if len(snippet) > 0 && snippet[len(snippet)-1] != '\n' {
+			merged = append(merged, '\n')
+		}
 	}
 
+	formatted, err := hzutil.FormatGo("handler.go", merged)
+	if err != nil {
+		return nil, false, fmt.Errorf("format merged handler: %w", err)
+	}
 	return formatted, true, nil
+}
+
+func rejectSymlinkComponents(root *os.Root, relOS string) error {
+	var current string
+	for _, part := range strings.Split(relOS, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		if current == "" {
+			current = part
+		} else {
+			current = filepath.Join(current, part)
+		}
+		info, err := root.Lstat(current)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("inspect %s: %w", filepath.ToSlash(current), err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("component %s is a symbolic link", filepath.ToSlash(current))
+		}
+	}
+	return nil
+}
+
+func planRemovals(root *os.Root, owned []ownedDir, handlerDirs map[string]struct{}, planned map[string]struct{}) ([]removal, map[string]map[string]struct{}, error) {
+	staleModels := make(map[string]map[string]struct{})
+	if root == nil {
+		return nil, staleModels, nil
+	}
+	var removals []removal
+	visited := make(map[string]struct{}, len(owned))
+	for _, od := range owned {
+		if _, ok := visited[od.rel]; ok {
+			continue
+		}
+		visited[od.rel] = struct{}{}
+		if err := rejectSymlinkComponents(root, od.relOS); err != nil {
+			return nil, nil, fmt.Errorf("inspect owned directory %s: %w", od.rel, err)
+		}
+		info, err := root.Lstat(od.relOS)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, nil, fmt.Errorf("inspect owned directory %s: %w", od.rel, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return nil, nil, fmt.Errorf("owned directory %s is a symbolic link", od.rel)
+		}
+		if !info.IsDir() {
+			return nil, nil, fmt.Errorf("owned directory %s is not a directory", od.rel)
+		}
+		dirFile, err := root.Open(od.relOS)
+		if err != nil {
+			return nil, nil, fmt.Errorf("open owned directory %s: %w", od.rel, err)
+		}
+		entries, readErr := dirFile.ReadDir(-1)
+		closeErr := dirFile.Close()
+		if readErr != nil {
+			return nil, nil, fmt.Errorf("read owned directory %s: %w", od.rel, readErr)
+		}
+		if closeErr != nil {
+			return nil, nil, fmt.Errorf("close owned directory %s: %w", od.rel, closeErr)
+		}
+		_, isHandlerDir := handlerDirs[od.rel]
+		for _, entry := range entries {
+			childRel := path.Join(od.rel, entry.Name())
+			childOS := filepath.Join(od.relOS, entry.Name())
+			if entry.Type()&fs.ModeSymlink != 0 {
+				target, linkErr := root.Readlink(childOS)
+				if linkErr != nil {
+					return nil, nil, fmt.Errorf("read symlink %s: %w", childRel, linkErr)
+				}
+				if filepath.IsAbs(target) {
+					return nil, nil, fmt.Errorf("owned directory %s contains escaping symlink %s", od.rel, entry.Name())
+				}
+				resolved := filepath.Clean(filepath.Join(filepath.Dir(childOS), target))
+				if resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) {
+					return nil, nil, fmt.Errorf("owned directory %s contains escaping symlink %s", od.rel, entry.Name())
+				}
+				if _, statErr := root.Stat(childOS); statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+					return nil, nil, fmt.Errorf("owned directory %s contains escaping symlink %s: %w", od.rel, entry.Name(), statErr)
+				}
+				continue
+			}
+			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			if _, ok := planned[childRel]; ok {
+				continue
+			}
+			content, err := root.ReadFile(childOS)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read %s: %w", childRel, err)
+			}
+			if !hasMarker(content, generator.DoNotEditMarker) {
+				continue
+			}
+			removals = append(removals, removal{rel: childRel, relOS: childOS})
+			if isHandlerDir {
+				continue
+			}
+			types, err := modelTypeNames(content)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse stale model %s: %w", childRel, err)
+			}
+			if len(types) > 0 {
+				if staleModels[od.rel] == nil {
+					staleModels[od.rel] = make(map[string]struct{})
+				}
+				for name := range types {
+					staleModels[od.rel][name] = struct{}{}
+				}
+			}
+		}
+	}
+	sort.Slice(removals, func(i, j int) bool { return removals[i].rel < removals[j].rel })
+	return removals, staleModels, nil
+}
+
+func modelTypeNames(src []byte) (map[string]struct{}, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
+	if err != nil {
+		return nil, fmt.Errorf("parse Go source: %w", err)
+	}
+	names := make(map[string]struct{})
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if ok {
+				names[ts.Name.Name] = struct{}{}
+			}
+		}
+	}
+	return names, nil
+}
+
+func checkPreservedStubs(root *os.Root, handlerDirs map[string]struct{}, plannedModes map[string]generator.WriteMode, staleModels map[string]map[string]struct{}) error {
+	dirs := make([]string, 0, len(handlerDirs))
+	for dir := range handlerDirs {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		relOS := filepath.FromSlash(dir)
+		dirFile, err := root.Open(relOS)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("open handler directory %s: %w", dir, err)
+		}
+		entries, readErr := dirFile.ReadDir(-1)
+		closeErr := dirFile.Close()
+		if readErr != nil {
+			return fmt.Errorf("read handler directory %s: %w", dir, readErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close handler directory %s: %w", dir, closeErr)
+		}
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			rel := path.Join(dir, entry.Name())
+			if plannedModes[rel] == generator.WriteCover {
+				continue
+			}
+			content, err := root.ReadFile(filepath.Join(relOS, entry.Name()))
+			if err != nil {
+				return fmt.Errorf("read handler %s: %w", rel, err)
+			}
+			if err := handlerReferencesStaleModel(rel, content, staleModels); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func handlerReferencesStaleModel(handlerRel string, src []byte, staleModels map[string]map[string]struct{}) error {
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
+	if err != nil {
+		return fmt.Errorf("parse handler %s: %w", handlerRel, err)
+	}
+	bindings := make(map[string]map[string]struct{})
+	for _, imp := range file.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		binding := path.Base(p)
+		if imp.Name != nil {
+			binding = imp.Name.Name
+		}
+		if binding == "_" {
+			continue
+		}
+		for modelDir, types := range staleModels {
+			if p != modelDir && !strings.HasSuffix(p, "/"+modelDir) {
+				continue
+			}
+			if binding == "." {
+				return fmt.Errorf("%w: handler %s dot-imports stale model directory %s", ErrUnsafeOverwrite, handlerRel, p)
+			}
+			if bindings[binding] == nil {
+				bindings[binding] = make(map[string]struct{})
+			}
+			for name := range types {
+				bindings[binding][name] = struct{}{}
+			}
+		}
+	}
+	if len(bindings) == 0 {
+		return nil
+	}
+	var offendingBinding, offendingModel string
+	ast.Inspect(file, func(node ast.Node) bool {
+		sel, ok := node.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		ident, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if _, ok := bindings[ident.Name][sel.Sel.Name]; ok {
+			offendingBinding = ident.Name
+			offendingModel = sel.Sel.Name
+			return false
+		}
+		return true
+	})
+	if offendingModel == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: handler %s still references removed model %s.%s", ErrUnsafeOverwrite, handlerRel, offendingBinding, offendingModel)
 }

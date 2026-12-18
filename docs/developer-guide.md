@@ -22,7 +22,7 @@ Extraction lives entirely in `internal/openapi/*`. Changes go here when you need
 
 - All Go names (handler names, model names, field names) must be computed during extraction and stored in `SpecModel`. Never compute names during rendering.
 - Add tests in `internal/openapi/*_test.go`. Use `testdata/minimal.yaml` for targeted tests and `testdata/petstore.yaml` for integration-level coverage.
-- New diagnostic codes follow the `SCHEMA_*` / `OPERATION_*` convention in `internal/openapi/schema.go`.
+- name diagnostic codes for the construct or conflict. use `SCHEMA_*` for schema constructs and `REQUEST_BODY_*` for request bodies. collision codes include `DUPLICATE_HANDLER_NAME`, `DUPLICATE_FIELD_NAME`, and `DUPLICATE_MODEL_FILE`.
 
 ## Changing generated templates
 
@@ -72,7 +72,7 @@ Handler merge is coordinated across three places:
 
 Duplicate detection uses `hzutil.HasGoFunction`, which matches `func Name(` (including pointer receivers `func (s *S) Name(`) with a regex. It does not parse the AST — this is deliberate to avoid dependency on the file being parseable during detection.
 
-Import insertion uses `hzutil.AddImportForContent`, which parses the file with `go/parser`, inserts the import with `astutil.AddNamedImport`, and formats with `format.Node`. If the import path string is already present, insertion is skipped.
+`hzutil.AddImportForContent` skips an import when the same path already binds the requested name. a plain import binds the last segment of its path. an aliased import binds its explicit name. otherwise the helper inserts the import with `astutil.AddNamedImport` and formats with `format.Node`.
 
 When changing merge behavior, update the writer test `TestWriterMerge` (or equivalent), then update the generator test to reflect the new plan shape.
 

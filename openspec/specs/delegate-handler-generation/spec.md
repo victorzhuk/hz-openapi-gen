@@ -1,7 +1,8 @@
 # delegate-handler-generation Specification
 
 ## Purpose
-TBD - created by archiving change add-delegate-handler-mode. Update Purpose after archive.
+Delegate handler mode lets a service keep its handler logic outside generated code: every generated Hertz handler forwards to one configured delegate function with the request context and a generated `operationId` constant, so regeneration never touches hand-written logic.
+
 ## Requirements
 ### Requirement: Delegate handler mode
 
@@ -53,9 +54,35 @@ The generator SHALL require a delegate import path and delegate function name wh
 
 #### Scenario: Reserved delegate package name fails
 
-- **WHEN** delegate handler mode is enabled with a delegate package name that collides with a reserved handler import name (`context`, `app`, `consts`, or `opid`)
+- **WHEN** delegate handler mode is enabled with a delegate package name that collides with a reserved handler import name (`context`, `app`, `consts`, `opid`, `ctx`, or `c`)
 - **THEN** generation fails before writing files
 - **AND** no generated file is changed
+
+
+### Requirement: Generate directive replays options and resolves the spec path
+
+The generated `generate.go` SHALL carry a `go:generate` directive that reproduces every non-default generator option: a custom package base, the delegate mode with its delegate import, package and function, and the lenient strict setting. The directive SHALL resolve the spec path relative to the directory that holds `generate.go`, so `go generate` works from any working directory. The file SHALL NOT declare a `main` function.
+
+#### Scenario: Delegate options are replayed
+
+- **WHEN** the generator runs in delegate mode with a custom package base, a delegate import, package and function, and `-strict=false`
+- **THEN** the generated `generate.go` directive contains each of those flags
+
+#### Scenario: Default options add no flag
+
+- **WHEN** the generator runs with default options
+- **THEN** the generated `generate.go` directive contains only the spec, output, and module flags
+
+#### Scenario: Spec path is relative to the output directory
+
+- **WHEN** the generator runs with a relative spec path and an output directory other than the current directory
+- **THEN** the generated directive names the spec path relative to the output directory
+
+#### Scenario: Generate file has no main function
+
+- **WHEN** `generate.go` is generated
+- **THEN** it declares no `main` function
+- **AND** `go vet` reports no error for the package that holds it
 
 ### Requirement: Delegate mode requires operation identifiers
 

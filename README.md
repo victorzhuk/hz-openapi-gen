@@ -26,11 +26,16 @@ go install github.com/victorzhuk/hz-openapi-gen@latest
 hz-openapi-gen --version
 ```
 
-Or add a directive to your service and run `go generate ./...`:
+for `go generate`, pin the generator in the service's `go.mod`:
 
-```go
-//go:generate go run github.com/victorzhuk/hz-openapi-gen -spec=api/openapi.yaml -out=. -module=example.com/service
+```sh
+go get -tool github.com/victorzhuk/hz-openapi-gen@latest
 ```
+
+run `go generate ./...` from the service module after generating `generate.go`.
+the directive runs the pinned version and resolves `-spec` from the output directory.
+it replays a custom `-package-base`, delegate mode and its `-delegate-*` options,
+and `-strict=false` when set.
 
 ## What it generates
 
@@ -82,7 +87,7 @@ when already present, regardless of markers.
 | `-delegate-import` | _(empty)_ | import path for the delegate package (required in delegate mode) |
 | `-delegate-package` | _(empty)_ | package alias/name for the delegate import (required in delegate mode) |
 | `-delegate-func` | _(empty)_ | delegate function name (required in delegate mode) |
-| `-strict` | `true` | missing `operationId` / unsupported constructs are errors |
+| `-strict` | `true` | reject missing `operationId` values. `false` lets stub mode synthesize names. delegate mode still requires `operationId`. |
 | `--version` | _(flag)_ | print version and exit |
 
 Exit codes: `0` ok · `1` parse/validation/generation error · `2` usage error ·
@@ -155,9 +160,10 @@ Prototype scope (deferred, not broken):
 
 - OpenAPI **3.x only** (Swagger 2.0 is rejected).
 - JSON request/response bodies only; non-JSON media types are ignored.
-- `oneOf`/`anyOf` → `interface{}` (with a warning); `allOf` is not flattened yet.
-- Inline (non-`$ref`) request bodies and nested inline objects are not modeled
-  as named structs.
+- `oneOf`, `anyOf`, and inline `allOf` fields use `interface{}`. inline `allOf` warns with `SCHEMA_ALLOF_UNSUPPORTED`.
+- inline request bodies stay untyped and warn with `REQUEST_BODY_INLINE_UNSUPPORTED`.
+- inline response bodies stay untyped without a warning.
+- nested inline objects are not modeled as named structs.
 - Path/query parameters are extracted (with Hertz bind tags) but not yet
   assembled into request structs; handlers bind the JSON body only.
 - No business logic, auth, middleware, or database code is generated. Handlers

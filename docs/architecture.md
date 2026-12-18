@@ -19,8 +19,14 @@
 - Paths are iterated in source order; `components.schemas` in source order.
 - `operationId` becomes the exported Go handler name (`FuncName`) via `openapi.Exported`, preserving known initialisms (e.g. `getUserByID` → `GetUserByID`).
 - OpenAPI path templates are rewritten to Hertz syntax (`{id}` → `:id`) by `openapi.hertzPath`.
-- Schema `$ref` pointers are resolved to Go type names; inline and unsupported constructs (`oneOf`/`anyOf`) degrade to `interface{}` with diagnostics.
+- schema `$ref` pointers resolve to Go type names. inline `oneOf`, `anyOf`, and `allOf` fields use `interface{}` and warn. inline request bodies warn and stay untyped. inline response bodies stay untyped without a warning.
 - Diagnostics (`diag.Set`) collect blocking errors and non-blocking warnings, reported in a stable deterministic order.
+
+blocking name collisions include:
+
+- `DUPLICATE_HANDLER_NAME`: two operations map to the same Go handler name.
+- `DUPLICATE_FIELD_NAME`: two properties in one schema map to the same Go field.
+- `DUPLICATE_MODEL_FILE`: two schemas map to the same model file.
 
 All Go names, types, and Hertz paths are fully computed during extraction. The generator package never touches `libopenapi`.
 
@@ -36,6 +42,8 @@ All Go names, types, and Hertz paths are fully computed during extraction. The g
 | 4 | model | `WriteCover` | `biz/model/{schema}.go` (one per schema) |
 | 5 | main | `WriteCreate` | `main.go` (optional, `-generate-main`) |
 | 6 | generate | `WriteCreate` | `generate.go` (default, `-generate-go-generate`) |
+
+`generate.go` uses `//go:build generate` so `go generate` scans it without including it in ordinary builds.
 
 In delegate mode, handlers render from the `delegateHandler` template and write as `WriteCover` with `DoNotEditMarker` (fully owned, replaced on regen). In the default stub mode they render from `handler`/`handlerFunc` and write as `WriteMerge` with `GeneratedMarker` (extension points).
 
@@ -53,12 +61,14 @@ Templates are defined as named Go constants in `templates.go` and rendered with 
 |------|---------|
 | `SpecModel` | Top-level container: `Title`, `Version`, `Operations []OpDef`, `Models []ModelDef` |
 | `OpDef` | One HTTP operation: `FuncName`, `Method`, `HertzPath`, `RequestModel`, `ResponseModel`, `Parameters []ParamDef`, `Responses []ResponseDef` |
-| `ModelDef` | One Go struct: `Name`, `PackageName`, `Fields []FieldDef`, `UsesTime() bool` |
-| `FieldDef` | One struct field: `Name` (exported Go), `JSONName`, `GoType`, `Required`, `ValidationTags` |
+| `ModelDef` | one Go struct: `Name`, `Fields []FieldDef`, `Description`, `SourceRef`, `UsesTime() bool` |
+| `FieldDef` | one struct field: `Name` (exported Go), `JSONName`, `GoType`, `Required`, `Description` |
 | `ParamDef` | Path/query/header/cookie parameter: `GoName`, `In`, `GoType`, `BindTag` |
 | `ResponseDef` | Declared response: `StatusCode`, `Description`, `ModelName`, `MediaType` |
 
 Name computation (`openapi.Exported`, `openapi.FileStem`, `openapi.refName`) is deterministic and stateless. The `UsesTime()` method on `ModelDef` avoids an unconditional `"time"` import in model files.
+
+`openapi.Exported` prefixes `X` when needed to make an identifier exported (for example, `搜索` becomes `X搜索`). `openapi.FileStem` appends `_gen` to handler and model file stems ending in a `test`, GOOS, or GOARCH segment.
 
 ## Generated file modes
 
@@ -87,7 +97,7 @@ Handler merge is a structured append, not a text diff. Each `generator.Generated
 `writer.mergeGoFile` processes each function:
 
 1. Skip if `hzutil.HasGoFunction` detects a matching `func Name(` already present (regex-based, not AST).
-2. For each import: skip if the import path string is already present in the file; otherwise insert via `hzutil.AddImportForContent`, which parses the file with `go/parser`, adds the import with `astutil.AddNamedImport`, and formats back with `format.Node`.
+2. `hzutil.AddImportForContent` parses the file and skips imports that already bind the same path to the same name. stub handlers request an unaliased model import, so an existing plain import or equivalent `model` alias needs no second import.
 3. Append the function snippet at the end of the file with a blank-line separator.
 4. Format the entire merged file with `hzutil.FormatGo` (`go/format.Source`). Any failure here aborts the entire write.
 
@@ -95,7 +105,7 @@ Handler merge is a structured append, not a text diff. Each `generator.Generated
 
 ## Delegate handler mode
 
-Delegate mode (`-handler-mode=delegate`) targets proxy/gateway services where every operation dispatches to a single runtime shim. Three flags configure the delegate target, all required in delegate mode: `-delegate-import` (package import path), `-delegate-package` (package alias/name), and `-delegate-func` (function name). Package and function must be valid Go identifiers, and the package name must not collide with the import names the handler template already uses (`context`, `app`, `consts`, `opid`).
+delegate mode (`-handler-mode=delegate`) dispatches each operation to one function. set `-delegate-import` (import path), `-delegate-package` (package name), and `-delegate-func` (function name). package and function names must be valid Go identifiers. reserved package names: `context`, `app`, `consts`, `opid`, `ctx`, and `c`.
 
 In delegate mode:
 
@@ -123,6 +133,6 @@ Safe mode switches: `WriteCover` accepts either `DoNotEditMarker` or `GeneratedM
 2. **Optional `main.go` and `generate.go` are create-only.** Once present, they are never overwritten by the generator — even with `-force`.
 3. **Stub handler files are extension points.** Custom code between generated handler functions is preserved. Only missing functions are appended. Delegate handler files, by contrast, are fully owned and replaced on regeneration.
 4. **Unmarked existing files are refused** unless `-force` is set. This prevents the generator from silently overwriting hand-written code.
-5. **All-or-nothing writes.** Parse errors, format errors, import insertion errors, and marker violations all abort before any file is written.
+5. **all-or-nothing writes.** target file read errors other than "not exist", parse errors, format errors, import insertion errors, and marker violations abort before any file is written.
 6. **Handler file format errors block the entire generation.** If a handler file does not parse as valid Go, the generator refuses to merge and directs the operator to fix the file.
 7. **Delegate mode owns handler files.** Switching a service to delegate mode overwrites stub handler bodies because they carry `GeneratedMarker`, which cover mode accepts. This is opt-in and intended; a service carrying real handler logic is not a delegate-mode candidate.

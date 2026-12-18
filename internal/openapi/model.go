@@ -1,5 +1,7 @@
 package openapi
 
+import "strings"
+
 // SpecModel is the fully resolved, generator-ready view of an OpenAPI document.
 // Every Go type, name, and Hertz path is computed during extraction, so the
 // generator package renders templates without touching libopenapi.
@@ -15,7 +17,6 @@ type OpDef struct {
 	OperationID   string
 	FuncName      string
 	Method        string
-	HertzMethod   string
 	OpenAPIPath   string
 	HertzPath     string
 	Summary       string
@@ -50,7 +51,6 @@ type ResponseDef struct {
 // ModelDef is a Go struct generated from a schema.
 type ModelDef struct {
 	Name        string
-	PackageName string
 	Fields      []FieldDef
 	Description string
 	SourceRef   string
@@ -58,19 +58,19 @@ type ModelDef struct {
 
 // FieldDef is one struct field.
 type FieldDef struct {
-	Name           string
-	JSONName       string
-	GoType         string
-	Required       bool
-	Description    string
-	ValidationTags []string
+	Name        string
+	JSONName    string
+	GoType      string
+	Required    bool
+	Description string
 }
 
 // UsesTime reports whether any field renders a time.Time, so the model file can
-// import "time" only when needed.
+// import "time" only when needed. The schema mapping composes container types
+// by string concatenation, so the check matches any shape that embeds the type.
 func (m ModelDef) UsesTime() bool {
 	for _, f := range m.Fields {
-		if f.GoType == "time.Time" || f.GoType == "[]time.Time" || f.GoType == "*time.Time" {
+		if strings.Contains(f.GoType, "time.Time") {
 			return true
 		}
 	}

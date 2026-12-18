@@ -18,11 +18,10 @@ const (
 // Diagnostic is a single error or warning carrying enough context to locate it
 // in the source spec.
 type Diagnostic struct {
-	Level      Level
-	Code       string
-	Message    string
-	Location   string
-	Suggestion string
+	Level    Level
+	Code     string
+	Message  string
+	Location string
 }
 
 // Set accumulates diagnostics during extraction and generation.
@@ -78,9 +77,6 @@ func (s *Set) Report(w io.Writer) {
 			line += ": " + d.Location
 		}
 		line += ": " + d.Message
-		if d.Suggestion != "" {
-			line += " " + d.Suggestion
-		}
 		fmt.Fprintln(w, line)
 	}
 }

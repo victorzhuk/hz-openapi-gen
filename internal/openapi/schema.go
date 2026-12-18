@@ -8,9 +8,12 @@ import (
 )
 
 const (
-	codeOneOfUnsupported = "SCHEMA_ONE_OF_UNSUPPORTED"
-	codeInlineObject     = "SCHEMA_INLINE_OBJECT_UNSUPPORTED"
-	codeSchemaBuild      = "SCHEMA_BUILD_ERROR"
+	codeOneOfUnsupported   = "SCHEMA_ONE_OF_UNSUPPORTED"
+	codeAllOfUnsupported   = "SCHEMA_ALLOF_UNSUPPORTED"
+	codeInlineObject       = "SCHEMA_INLINE_OBJECT_UNSUPPORTED"
+	codeSchemaBuild        = "SCHEMA_BUILD_ERROR"
+	codeDuplicateField     = "DUPLICATE_FIELD_NAME"
+	codeDuplicateModelFile = "DUPLICATE_MODEL_FILE"
 )
 
 // goTypeForProxy maps a schema reference into a Go type. A $ref becomes the
@@ -37,7 +40,7 @@ func goTypeForSchema(sch *base.Schema, loc string, d *diag.Set) string {
 		d.Warnf(codeOneOfUnsupported, loc, "oneOf/anyOf is not supported in this prototype; using interface{}")
 		return "interface{}"
 	case len(sch.AllOf) > 0:
-		d.Warnf(codeOneOfUnsupported, loc, "inline allOf is not supported as a field type; using interface{}")
+		d.Warnf(codeAllOfUnsupported, loc, "inline allOf is not supported as a field type; using interface{}")
 		return "interface{}"
 	}
 

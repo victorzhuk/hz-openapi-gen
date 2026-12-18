@@ -18,6 +18,7 @@ func TestExported(t *testing.T) {
 		"@type":       "Type",
 		"x-api-key":   "XAPIKey",
 		"":            "Generated",
+		"搜索":          "X搜索",
 	}
 	for in, want := range cases {
 		assert.Equal(t, want, Exported(in), "Exported(%q)", in)
@@ -28,17 +29,23 @@ func TestFileStem(t *testing.T) {
 	cases := map[string]string{
 		"CreateUserRequest": "create_user_request",
 		"User":              "user",
+		"OrderItem":         "order_item",
 		"ListUsersResponse": "list_users_response",
 		"HealthResponse":    "health_response",
+		"UnitTest":          "unit_test_gen",
+		"GetWindows":        "get_windows_gen",
+		"PingAmd64":         "ping_amd64_gen",
+		"unit_test":         "unit_test_gen",
 	}
 	for in, want := range cases {
 		assert.Equal(t, want, FileStem(in), "FileStem(%q)", in)
 	}
 }
 
-func TestParamGoName(t *testing.T) {
-	// "type" sanitizes to the exported "Type", which is not a Go keyword, so it
-	// is left intact — exported names are inherently keyword-safe.
-	assert.Equal(t, "Type", paramGoName("type"))
-	assert.Equal(t, "Limit", paramGoName("limit"))
+func TestExportedNeverKeywords(t *testing.T) {
+	// "type" sanitizes to the exported "Type", which is not a Go keyword —
+	// exported names are inherently keyword-safe, since every Go keyword is
+	// lower-case and Exported always yields a leading-upper-case identifier.
+	assert.Equal(t, "Type", Exported("type"))
+	assert.Equal(t, "Limit", Exported("limit"))
 }

@@ -113,6 +113,90 @@ components:
 	}
 }
 
+func TestUsesTimeContainerShapes(t *testing.T) {
+	cases := map[string]struct {
+		property string
+		wantType string
+	}{
+		"map": {
+			property: "mpdt: {type: object, additionalProperties: {type: string, format: date-time}}",
+			wantType: "map[string]time.Time",
+		},
+		"nested array": {
+			property: "grid: {type: array, items: {type: array, items: {type: string, format: date-time}}}",
+			wantType: "[][]time.Time",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    M:
+      type: object
+      properties:
+        ` + tc.property + `
+`
+			sm, d := extract(t, spec, true)
+			require.False(t, d.HasErrors())
+			require.Len(t, sm.Models, 1)
+
+			m := sm.Models[0]
+			require.Len(t, m.Fields, 1)
+			assert.Equal(t, tc.wantType, m.Fields[0].GoType)
+			assert.True(t, m.UsesTime(), "container time field must still require the time import")
+		})
+	}
+}
+
+func TestDuplicateModelFile(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    user_id_url:
+      type: object
+      properties:
+        x: {type: string}
+    userIdurl:
+      type: object
+      properties:
+        y: {type: string}
+`
+	_, d := extract(t, spec, true)
+	require.Len(t, d.Errors(), 1, "schemas mapping to the same model file must be rejected once")
+	err := d.Errors()[0]
+	assert.Equal(t, "DUPLICATE_MODEL_FILE", err.Code)
+	assert.Equal(t, "userIdurl", err.Location)
+	assert.Contains(t, err.Message, "user_id_url")
+	assert.Contains(t, err.Message, "userIdurl")
+	assert.Contains(t, err.Message, "user_idurl")
+}
+
+func TestDuplicateFieldName(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    M:
+      type: object
+      properties:
+        id: {type: string}
+        _id: {type: string}
+`
+	_, d := extract(t, spec, true)
+	require.Len(t, d.Errors(), 1, "properties sanitizing to the same Go field name must be rejected once")
+	assert.Equal(t, "DUPLICATE_FIELD_NAME", d.Errors()[0].Code)
+	assert.Equal(t, "M._id", d.Errors()[0].Location)
+}
+
 func TestExtractPetstoreFixture(t *testing.T) {
 	data, err := os.ReadFile("../../testdata/petstore.yaml")
 	require.NoError(t, err)

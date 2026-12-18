@@ -18,15 +18,6 @@ var initialisms = map[string]string{
 	"json": "JSON",
 }
 
-// goKeywords are reserved words that must never be emitted as bare identifiers.
-var goKeywords = map[string]bool{
-	"break": true, "case": true, "chan": true, "const": true, "continue": true,
-	"default": true, "defer": true, "else": true, "fallthrough": true, "for": true,
-	"func": true, "go": true, "goto": true, "if": true, "import": true,
-	"interface": true, "map": true, "package": true, "range": true, "return": true,
-	"select": true, "struct": true, "switch": true, "type": true, "var": true,
-}
-
 // Exported converts an arbitrary spec name into a stable, exported Go identifier
 // in PascalCase, preserving known initialisms.
 func Exported(s string) string {
@@ -39,30 +30,42 @@ func Exported(s string) string {
 	if out == "" {
 		return "Generated"
 	}
-	if r, _ := utf8.DecodeRuneInString(out); !unicode.IsLetter(r) {
+	if r, _ := utf8.DecodeRuneInString(out); !unicode.IsLetter(r) || unicode.ToUpper(r) == unicode.ToLower(r) {
 		out = "X" + out
 	}
 	return out
 }
 
-// fieldName produces an exported field identifier (same rules as Exported).
-func fieldName(s string) string { return Exported(s) }
+// goosList and goarchList mirror the file name rules of go/build.
+const (
+	goosList   = "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos"
+	goarchList = "386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm"
+)
 
-// paramGoName produces an exported identifier for a request-struct field bound
-// from a parameter. Exported names are inherently keyword-safe (keywords are all
-// lower-case); the guard stays as a defensive backstop.
-func paramGoName(s string) string {
-	n := Exported(s)
-	if goKeywords[n] {
-		n += "Param"
+var reservedFileSuffixes = func() map[string]bool {
+	m := map[string]bool{"test": true}
+	for _, s := range strings.Fields(goosList + " " + goarchList) {
+		m[s] = true
 	}
-	return n
-}
+	return m
+}()
 
 // FileStem converts a name into a lower_snake_case file stem (without extension).
-func FileStem(s string) string { return snake(s) }
+// A stem ending in a reserved build segment gets a _gen suffix: such names make
+// go build drop or specialize the file.
+func FileStem(s string) string {
+	stem := snake(s)
+	last := stem
+	if i := strings.LastIndex(stem, "_"); i >= 0 {
+		last = stem[i+1:]
+	}
+	if reservedFileSuffixes[last] {
+		return stem + "_gen"
+	}
+	return stem
+}
 
-// snake converts a name into a lower_snake_case file stem.
+// snake joins the words of a name with underscores, lower-cased.
 func snake(s string) string {
 	words := splitWords(s)
 	for i, w := range words {

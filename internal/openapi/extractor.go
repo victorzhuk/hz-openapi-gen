@@ -61,13 +61,12 @@ func extractOperations(doc *v3.Document, opts ExtractOptions, d *diag.Set) []OpD
 				OperationID:   op.OperationId,
 				FuncName:      funcName,
 				Method:        method,
-				HertzMethod:   method,
 				OpenAPIPath:   path,
 				HertzPath:     hertzPath(path),
 				Summary:       op.Summary,
 				Description:   op.Description,
 				Tag:           tag,
-				HandlerFile:   snake(tag) + ".go",
+				HandlerFile:   FileStem(tag) + ".go",
 				RequestModel:  requestModel(op, loc, d),
 				ResponseModel: primaryResponseModel(op, loc, d),
 				Parameters:    extractParams(op, loc, d),
@@ -116,7 +115,7 @@ func extractParams(op *v3.Operation, loc string, d *diag.Set) []ParamDef {
 		}
 		out = append(out, ParamDef{
 			Name:       p.Name,
-			GoName:     paramGoName(p.Name),
+			GoName:     Exported(p.Name),
 			In:         p.In,
 			Required:   p.Required != nil && *p.Required,
 			SchemaType: schemaType,
@@ -218,6 +217,7 @@ func extractModels(doc *v3.Document, d *diag.Set) []ModelDef {
 		return out
 	}
 	seen := map[string]string{}
+	seenStem := map[string]string{}
 	for name, sp := range doc.Components.Schemas.FromOldest() {
 		goName := Exported(name)
 		if prev, dup := seen[goName]; dup {
@@ -225,11 +225,16 @@ func extractModels(doc *v3.Document, d *diag.Set) []ModelDef {
 			continue
 		}
 		seen[goName] = name
+		stem := FileStem(goName)
+		if prev, dup := seenStem[stem]; dup {
+			d.Errorf(codeDuplicateModelFile, name, "model %q collides with %q on file stem %q", name, prev, stem)
+			continue
+		}
+		seenStem[stem] = name
 
 		md := ModelDef{
-			Name:        goName,
-			PackageName: "model",
-			SourceRef:   "#/components/schemas/" + name,
+			Name:      goName,
+			SourceRef: "#/components/schemas/" + name,
 		}
 		sch := sp.Schema()
 		if sch == nil {
@@ -253,10 +258,17 @@ func extractFields(sch *base.Schema, modelName string, d *diag.Set) []FieldDef {
 	for _, r := range sch.Required {
 		required[r] = true
 	}
+	seen := map[string]string{}
 	for propName, propSchema := range sch.Properties.FromOldest() {
 		loc := modelName + "." + propName
+		goName := Exported(propName)
+		if prev, dup := seen[goName]; dup {
+			d.Errorf(codeDuplicateField, loc, "field %q collides with %q after sanitization", propName, prev)
+			continue
+		}
+		seen[goName] = propName
 		f := FieldDef{
-			Name:     fieldName(propName),
+			Name:     goName,
 			JSONName: propName,
 			GoType:   goTypeForProxy(propSchema, loc, d),
 			Required: required[propName],

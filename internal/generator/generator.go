@@ -49,15 +49,16 @@ type GeneratedFile struct {
 }
 
 type Options struct {
-	Module             string
-	PackageBase        string
-	SpecPath           string
-	GenerateMain       bool
-	GenerateGoGenerate bool
-	HandlerMode        HandlerMode
-	DelegateImport     string
-	DelegatePackage    string
-	DelegateFunc       string
+	Module                  string
+	PackageBase             string
+	SpecPath                string
+	GenerateMain            bool
+	GenerateGoGenerate      bool
+	HandlerMode             HandlerMode
+	DelegateImport          string
+	DelegatePackage         string
+	DelegateFunc            string
+	AllowMissingOperationID bool
 }
 
 var hertzVerb = map[string]bool{
@@ -73,6 +74,16 @@ func routerStmt(method, hpath, fn string) string {
 }
 
 func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
+	// a zero mode takes the stub default
+	if opts.HandlerMode == "" {
+		opts.HandlerMode = HandlerModeStub
+	}
+	switch opts.HandlerMode {
+	case HandlerModeStub, HandlerModeDelegate:
+	default:
+		return nil, fmt.Errorf("unknown handler mode %q", opts.HandlerMode)
+	}
+
 	base := opts.PackageBase
 	if base == "" {
 		base = "biz"
@@ -130,6 +141,7 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 			"GenModule": generatorModule,
 			"SpecPath":  opts.SpecPath,
 			"Module":    opts.Module,
+			"Flags":     goGenerateFlags(opts, base),
 		})
 		if err != nil {
 			return nil, err
@@ -138,6 +150,25 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 	}
 
 	return files, nil
+}
+
+func goGenerateFlags(opts Options, base string) []string {
+	var flags []string
+	if base != "biz" {
+		flags = append(flags, "-package-base="+base)
+	}
+	if opts.HandlerMode == HandlerModeDelegate {
+		flags = append(flags,
+			"-handler-mode=delegate",
+			"-delegate-import="+opts.DelegateImport,
+			"-delegate-package="+opts.DelegatePackage,
+			"-delegate-func="+opts.DelegateFunc,
+		)
+	}
+	if opts.AllowMissingOperationID {
+		flags = append(flags, "-strict=false")
+	}
+	return flags
 }
 
 func renderOpIDConstants(spec openapi.SpecModel, base string) (GeneratedFile, error) {
@@ -149,7 +180,7 @@ func renderOpIDConstants(spec openapi.SpecModel, base string) (GeneratedFile, er
 	for i := range spec.Operations {
 		op := &spec.Operations[i]
 		ops = append(ops, constDef{
-			ConstName:   openapi.Exported(op.OperationID),
+			ConstName:   op.FuncName,
 			OperationID: op.OperationID,
 		})
 	}
@@ -172,7 +203,7 @@ func renderRouter(spec openapi.SpecModel, opts Options, base string) (GeneratedF
 	routes := make([]routeLine, 0, len(spec.Operations))
 	for i := range spec.Operations {
 		op := &spec.Operations[i]
-		routes = append(routes, routeLine{Stmt: routerStmt(op.HertzMethod, op.HertzPath, op.FuncName)})
+		routes = append(routes, routeLine{Stmt: routerStmt(op.Method, op.HertzPath, op.FuncName)})
 	}
 	handlerDir := hzutil.SubDir(base, "handler")
 	content, err := render("router", map[string]any{
@@ -256,18 +287,10 @@ func renderHandlers(spec openapi.SpecModel, opts Options, base string) ([]Genera
 			if err != nil {
 				return nil, fmt.Errorf("render handler function %s: %w", op.FuncName, err)
 			}
-			imports := []GoImport{
-				{Alias: "", Path: "context"},
-				{Alias: "", Path: "github.com/cloudwego/hertz/pkg/app"},
-				{Alias: "", Path: "github.com/cloudwego/hertz/pkg/protocol/consts"},
-			}
-			if op.RequestModel != "" {
-				imports = append(imports, GoImport{Alias: "model", Path: modelImport})
-			}
 			mergePlan.Functions = append(mergePlan.Functions, GoFunction{
 				Name:    op.FuncName,
 				Content: funcContent,
-				Imports: imports,
+				Imports: handlerImports(*op, modelImport),
 			})
 		}
 
@@ -280,6 +303,22 @@ func renderHandlers(spec openapi.SpecModel, opts Options, base string) ([]Genera
 		})
 	}
 	return files, nil
+}
+
+// handlerImports lists the imports a rendered stub handler needs. It must cover
+// exactly what the shared "handlerFunc" template references, and nothing else:
+// context, the Hertz app and consts packages, plus the model package for typed
+// request bodies.
+func handlerImports(op openapi.OpDef, modelImport string) []GoImport {
+	imports := []GoImport{
+		{Path: "context"},
+		{Path: "github.com/cloudwego/hertz/pkg/app"},
+		{Path: "github.com/cloudwego/hertz/pkg/protocol/consts"},
+	}
+	if op.RequestModel != "" {
+		imports = append(imports, GoImport{Path: modelImport})
+	}
+	return imports
 }
 
 func renderModels(spec openapi.SpecModel, base string) ([]GeneratedFile, error) {

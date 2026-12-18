@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 
@@ -78,7 +79,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&cfg.generateGoGenerate, "generate-go-generate", true, "generate generate.go with a go:generate directive")
 	fs.BoolVar(&cfg.force, "force", false, "allow overwriting non-generated files")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
-	fs.BoolVar(&cfg.strict, "strict", true, "treat missing operationIds and unsupported constructs as errors")
+	fs.BoolVar(&cfg.strict, "strict", true, "treat missing operationIds as errors")
 	fs.StringVar(&cfg.handlerMode, "handler-mode", "stub", "handler generation mode: stub or delegate")
 	fs.StringVar(&cfg.delegateImport, "delegate-import", "", "import path for the delegate package (required in delegate mode)")
 	fs.StringVar(&cfg.delegatePackage, "delegate-package", "", "package alias/name for the delegate import (required in delegate mode)")
@@ -103,15 +104,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	switch cfg.handlerMode {
-	case "stub", "delegate":
+	mode := generator.HandlerMode(cfg.handlerMode)
+	switch mode {
+	case generator.HandlerModeStub, generator.HandlerModeDelegate:
 	default:
 		fmt.Fprintln(stderr, "hz-openapi-gen: -handler-mode must be stub or delegate")
 		usage(stderr, fs)
 		return exitUsage
 	}
 
-	if cfg.handlerMode == "delegate" {
+	if mode == generator.HandlerModeDelegate {
 		if cfg.delegateImport == "" {
 			fmt.Fprintln(stderr, "hz-openapi-gen: -delegate-import is required in delegate mode")
 			usage(stderr, fs)
@@ -133,7 +135,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		switch cfg.delegatePackage {
-		case "context", "app", "consts", "opid":
+		case "context", "app", "consts", "opid", "ctx", "c":
 			fmt.Fprintf(stderr, "hz-openapi-gen: -delegate-package %q is reserved\n", cfg.delegatePackage)
 			usage(stderr, fs)
 			return exitUsage
@@ -170,16 +172,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 
+	specPath, err := specFromOutDir(cfg.specPath, cfg.outDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "hz-openapi-gen: resolve spec path: %v\n", err)
+		return exitError
+	}
+
 	files, err := generator.Generate(spec, generator.Options{
-		Module:             cfg.module,
-		PackageBase:        cfg.packageBase,
-		SpecPath:           cfg.specPath,
-		GenerateMain:       cfg.generateMain,
-		GenerateGoGenerate: cfg.generateGoGenerate,
-		HandlerMode:        generator.HandlerMode(cfg.handlerMode),
-		DelegateImport:     cfg.delegateImport,
-		DelegatePackage:    cfg.delegatePackage,
-		DelegateFunc:       cfg.delegateFunc,
+		Module:                  cfg.module,
+		PackageBase:             cfg.packageBase,
+		SpecPath:                specPath,
+		GenerateMain:            cfg.generateMain,
+		GenerateGoGenerate:      cfg.generateGoGenerate,
+		HandlerMode:             mode,
+		DelegateImport:          cfg.delegateImport,
+		DelegatePackage:         cfg.delegatePackage,
+		DelegateFunc:            cfg.delegateFunc,
+		AllowMissingOperationID: !cfg.strict,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)
@@ -250,6 +259,25 @@ func usage(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprintln(w, "  hz-openapi-gen -spec=api/openapi.yaml -out=. -module=example.com/service -dry-run")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Exit codes: 0 ok, 1 parse/validation/generation error, 2 usage error, 3 unsafe overwrite prevented")
+}
+
+func specFromOutDir(specPath, outDir string) (string, error) {
+	if filepath.IsAbs(specPath) {
+		return specPath, nil
+	}
+	absOut, err := filepath.Abs(outDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve output dir %s: %w", outDir, err)
+	}
+	absSpec, err := filepath.Abs(specPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve spec path %s: %w", specPath, err)
+	}
+	rel, err := filepath.Rel(absOut, absSpec)
+	if err != nil {
+		return "", fmt.Errorf("rebase spec path %s onto %s: %w", specPath, outDir, err)
+	}
+	return rel, nil
 }
 
 var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

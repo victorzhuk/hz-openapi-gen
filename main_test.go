@@ -111,6 +111,8 @@ func TestRunDelegateModeValidation(t *testing.T) {
 		{"invalid delegate-package is usage error", []string{"-handler-mode=delegate", delegateImport, "-delegate-package=123bad", delegateFunc}, exitUsage},
 		{"invalid delegate-func is usage error", []string{"-handler-mode=delegate", delegateImport, delegatePkg, "-delegate-func=123bad"}, exitUsage},
 		{"reserved package name is usage error", []string{"-handler-mode=delegate", delegateImport, "-delegate-package=context", delegateFunc}, exitUsage},
+		{"reserved ctx package name is usage error", []string{"-handler-mode=delegate", delegateImport, "-delegate-package=ctx", delegateFunc}, exitUsage},
+		{"reserved c package name is usage error", []string{"-handler-mode=delegate", delegateImport, "-delegate-package=c", delegateFunc}, exitUsage},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -206,4 +208,25 @@ func runGo(t *testing.T, dir string, args ...string) {
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "go %v failed:\n%s", args, out)
+}
+
+func TestSpecFromOutDir(t *testing.T) {
+	absSpec := filepath.Join(t.TempDir(), "openapi.yaml")
+	cases := []struct {
+		name     string
+		specPath string
+		outDir   string
+		want     string
+	}{
+		{"relative spec with dot out is unchanged", "testdata/minimal.yaml", ".", "testdata/minimal.yaml"},
+		{"relative spec is rebased to other out dir", "testdata/minimal.yaml", "gen/service", "../../testdata/minimal.yaml"},
+		{"absolute spec is unchanged", absSpec, ".", absSpec},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := specFromOutDir(tc.specPath, tc.outDir)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

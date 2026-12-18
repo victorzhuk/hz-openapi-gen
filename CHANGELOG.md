@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
+### Fixed
+
+- `generate.go` uses `//go:build generate` so `go generate ./...` sees its directive. It no longer declares `func main`.
+- The generated directive runs the version pinned in the service's `go.mod` (`go get -tool github.com/victorzhuk/hz-openapi-gen@latest`). It resolves `-spec` from the output directory and replays a custom `-package-base`, delegate mode with its `-delegate-*` options, and `-strict=false`.
+- model fields that contain `time.Time` in maps or nested arrays now trigger the `time` import.
+- two properties that map to the same Go field now fail with `DUPLICATE_FIELD_NAME`.
+- two schemas that map to the same model file now fail with `DUPLICATE_MODEL_FILE`.
+- Target file read errors other than "not exist" now fail the run. Previously an unreadable target could bypass marker checks without `-force`.
+- a zero-value write mode now fails instead of dropping the planned file.
+- multi-line `summary` and `description` strings fold to one `//` comment line.
+- merging a handler reuses the existing model import without adding a duplicate or a `model` alias.
+- handler and model file stems ending in a `test`, GOOS, or GOARCH segment get `_gen` (for example, `unit_test_gen.go` and `windows_gen.go`).
+- `Exported` adds `X` when needed for names without a Latin uppercase letter, such as `搜索` -> `X搜索`.
+
+### Changed
+
+- `Generate` and the CLI reject unknown handler modes. The zero-value mode still means stub.
+- `ctx` and `c` are reserved delegate package names.
+- inline `allOf` fields warn with `SCHEMA_ALLOF_UNSUPPORTED`. inline request bodies warn with `REQUEST_BODY_INLINE_UNSUPPORTED`. inline response bodies stay untyped without a warning.
+- Fresh and merged handler stubs share one body. The generator and writer share the `// delegated` marker. Opid constants reuse the extracted handler name.
+- dependencies: `libopenapi` v0.38.1 -> v0.45.5, `x/tools` v0.46.0 -> v0.54.0, `testify` v1.11.1 -> v1.12.1, `x/vuln` v1.4.0 -> v1.11.0.
+
+### Removed
+
+- Unused data-model fields: `Diagnostic.Suggestion`, `FieldDef.ValidationTags`, `OpDef.HertzMethod`, and `ModelDef.PackageName`. Removed the unreachable Go keyword check in name sanitization.
+
 ## [0.3.1] - 2026-06-30
 
 ### Fixed
@@ -64,7 +92,8 @@ Re-tag of 0.1.2 — the breaking module-path migration promoted to a minor relea
 - Development and CI quality gates for build, short tests, generated-service compilation, linting, and `govulncheck`.
 - Project documentation for architecture, developer workflow, and runbook procedures.
 
-[Unreleased]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.1...main
+[Unreleased]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.4.0...master
+[0.4.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.2.1...v0.2.2

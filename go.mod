@@ -1,6 +1,6 @@
 module github.com/victorzhuk/hz-openapi-gen
 
-go 1.26.4
+go 1.26.12
 
 require (
 	github.com/pb33f/libopenapi v0.45.5

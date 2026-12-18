@@ -18,7 +18,7 @@ func TestExported(t *testing.T) {
 		"@type":       "Type",
 		"x-api-key":   "XAPIKey",
 		"":            "Generated",
-		"搜索":          "X搜索",
+		"بحث":         "Xبحث",
 	}
 	for in, want := range cases {
 		assert.Equal(t, want, Exported(in), "Exported(%q)", in)

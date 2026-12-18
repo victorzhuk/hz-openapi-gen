@@ -68,7 +68,7 @@ Templates are defined as named Go constants in `templates.go` and rendered with 
 
 Name computation (`openapi.Exported`, `openapi.FileStem`, `openapi.refName`) is deterministic and stateless. The `UsesTime()` method on `ModelDef` avoids an unconditional `"time"` import in model files.
 
-`openapi.Exported` prefixes `X` when needed to make an identifier exported (for example, `搜索` becomes `X搜索`). `openapi.FileStem` appends `_gen` to handler and model file stems ending in a `test`, GOOS, or GOARCH segment.
+`openapi.Exported` prefixes `X` when needed to make an identifier exported (for example, `بحث` becomes `Xبحث`). `openapi.FileStem` appends `_gen` to handler and model file stems ending in a `test`, GOOS, or GOARCH segment.
 
 ## Generated file modes
 

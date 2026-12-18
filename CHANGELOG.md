@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - multi-line `summary` and `description` strings fold to one `//` comment line.
 - merging a handler reuses the existing model import without adding a duplicate or a `model` alias.
 - handler and model file stems ending in a `test`, GOOS, or GOARCH segment get `_gen` (for example, `unit_test_gen.go` and `windows_gen.go`).
-- `Exported` adds `X` when needed for names without a Latin uppercase letter, such as `搜索` -> `X搜索`.
+- `Exported` adds `X` when needed for names without a Latin uppercase letter, such as `بحث` -> `Xبحث`.
 
 ### Changed
 

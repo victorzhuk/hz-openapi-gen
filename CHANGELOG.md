@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Added
 
 - Regeneration removes stale `DO NOT EDIT` Go files from the model directory and, in delegate mode, the handler directory. It keeps unmarked files and files with only the stub marker. A preserved stub that still references a model scheduled for removal blocks the entire run, even with `-force`. Dry runs list removals as `- <path>`.
@@ -110,7 +112,8 @@ Re-tag of 0.1.2 — the breaking module-path migration promoted to a minor relea
 - Development and CI quality gates for build, short tests, generated-service compilation, linting, and `govulncheck`.
 - Project documentation for architecture, developer workflow, and runbook procedures.
 
-[Unreleased]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.4.0...master
+[Unreleased]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.5.0...master
+[0.5.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.2.2...v0.3.0

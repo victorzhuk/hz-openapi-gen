@@ -22,6 +22,7 @@
 - PathItem parameters are inherited by each operation; an operation parameter with the same `name` and `in` replaces the inherited one.
 - A schema `$ref` resolves to a Go type name only when it targets an existing top-level `#/components/schemas/<name>`. Other references warn (`SCHEMA_REF_UNSUPPORTED`, `REQUEST_BODY_REF_UNSUPPORTED`) and fall back to `any` or an untyped request. References the loader cannot resolve fail the load.
 - A component schema that is not an object with properties becomes a defined type (`type Status string`, `type PetList []Pet`, `type Counts map[string]int32`). `oneOf`, `anyOf`, and `allOf` components warn (`SCHEMA_ONE_OF_UNSUPPORTED`, `SCHEMA_ALLOF_UNSUPPORTED`) and emit `type <Name> any`. Inline unions use `any` and warn with the same codes. Inline request bodies warn and stay untyped. Inline response bodies stay untyped without a warning.
+- A request body binds a typed model from the first JSON media type, matched by normalized type: `application/json` with parameters or any letter case, then `application/*+json`. A request body with no JSON media type warns (`REQUEST_BODY_MEDIA_TYPE_UNSUPPORTED`) and stays untyped.
 - Diagnostics (`diag.Set`) collect blocking errors and non-blocking warnings, reported in a stable deterministic order.
 
 Blocking name collisions include:
@@ -115,6 +116,11 @@ aborts the batch. `writer.mergeGoFile` then uses that parsed file:
    path has an incompatible alias.
 3. Append the function snippet at the end of the file with a blank-line separator.
 4. Format the entire merged file with `gocode.FormatGo` (`go/format.Source`). Any failure here aborts the entire write.
+
+Before the merge, `writer.declaredElsewhere` parses every other regular `.go`
+file of the target directory (`_test.go` files excluded; a file that does not
+parse warns and is skipped). A planned function declared there is dropped
+with a warning: `handler <path>: function <name> is already declared in <sibling> and was not generated again`. A missing target receives only the remaining functions, through a bare skeleton built by `writer.mergeSkeleton`; when nothing remains, no file is written. `-force` does not bypass this check.
 
 **Delegate→stub diagnostic.** The writer detects exact `// delegated` comments
 within AST function body spans. Braces in strings or comments do not affect

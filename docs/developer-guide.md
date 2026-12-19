@@ -77,6 +77,12 @@ comments do not count. A parse error aborts the batch. Delegate markers count
 only as exact `// delegated` comments within AST function body spans, regardless
 of braces in strings or comments.
 
+Duplicate detection is package-scoped: `writer.declaredElsewhere` parses every
+other regular `.go` file of the target directory first, and a function found
+there is dropped from the plan with a warning that names the file. `_test.go`
+files and files that do not parse are not counted; an unparsable file warns.
+The check does not depend on `-force`.
+
 `(*gocode.GoFile).AddImport` updates the same parsed file. The merge assumes
 that a plain import binds the last segment of its path. It does not read the
 declared package name of the imported package. An aliased import binds its
@@ -122,6 +128,8 @@ Delegate mode has its own golden fixtures and dedicated tests:
 - The `delegate` subtest of `TestGeneratedServiceCompiles` (`main_test.go`) — writes a tiny local delegate package alongside the generated service and asserts it builds and vets (skipped in `-short`, needs the module cache).
 
 The writer side of mode switches is covered by `TestWriteStubToDelegateReplacesWithoutForce`, `TestWriteCoverAcceptsGeneratedMarker`, and `TestWriteDelegateToStubEmitsWarning` in `internal/writer/writer_test.go`.
+
+`TestRunBindsJSONBodyWithCharsetParameter` (`main_test.go`) covers a JSON request body with a `charset` parameter. `TestRunGenerateDirectiveReplaysDollarPath` (`main_test.go`) covers a `go generate` replay of a spec path that contains `$`.
 
 ## Adding fixtures
 

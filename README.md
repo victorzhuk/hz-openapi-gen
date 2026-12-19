@@ -172,7 +172,7 @@ GitLab CI and GitHub Actions run the same gates as parallel quality jobs: build,
 Prototype scope (deferred, not broken):
 
 - OpenAPI **3.x only** (Swagger 2.0 is rejected).
-- JSON request/response bodies only; non-JSON media types are ignored.
+- JSON request/response bodies only. A JSON request body is recognized by its normalized media type: `application/json` with parameters (for example `; charset=utf-8`), any letter case, and `application/*+json`. Any other request body media type warns with `REQUEST_BODY_MEDIA_TYPE_UNSUPPORTED` and binds no typed request.
 - `oneOf`, `anyOf`, and `allOf` use `any` and warn: fields with `SCHEMA_ONE_OF_UNSUPPORTED` / `SCHEMA_ALLOF_UNSUPPORTED`, component schemas with the same codes.
 - A `$ref` is typed only when it targets an existing `#/components/schemas/<name>`. Any other reference that reaches extraction falls back to `any` (`SCHEMA_REF_UNSUPPORTED`) or to an untyped request (`REQUEST_BODY_REF_UNSUPPORTED`). A reference the loader cannot resolve fails the run before extraction.
 - Path parameters declared on a PathItem are inherited by its operations; an operation parameter with the same `name` and `in` overrides the inherited one.
@@ -183,5 +183,6 @@ Prototype scope (deferred, not broken):
 - Two operations with the same method and Hertz route (for example `GET /users/{id}` and `GET /users/{userId}`) fail with `DUPLICATE_ROUTE`, even with `-strict=false`. A path with a partial-segment parameter (`{name}.{ext}`) or a literal colon in a segment warns with `HERTZ_PATH_UNSUPPORTED`.
 - Path/query parameters are extracted (with Hertz bind tags) but not yet
   assembled into request structs; handlers bind the JSON body only.
+- In stub mode, a handler function that another file of the same handler package already declares is not generated again. The run warns and names that file, so an operation that moves to another tag, or a renamed tag, leaves the old function in place until you move or delete it.
 - No business logic, auth, middleware, or database code is generated. Handlers
   return `501 not implemented` — never a fake `200`.

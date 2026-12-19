@@ -85,6 +85,14 @@ unless `-force` is set.
 3. Rerun the generator. Existing handler functions are left untouched; new ones are appended.
 4. Optional: delete a handler function from the Go file and rerun to regenerate it fresh.
 
+**When an operation moves to another tag file:** merge looks at the whole handler package, not only the target file. If another file of `biz/handler/` already declares a planned function, the generator skips it and warns:
+
+```
+hz-openapi-gen: warning: handler biz/handler/<new-tag>.go: function <Name> is already declared in biz/handler/<old-tag>.go and was not generated again
+```
+
+The service keeps compiling, because the old file still holds the function. To finish the move, move the function body into the new file or delete it from the old file, then rerun the generator. The generator never removes code from the old file.
+
 ## Switch to delegate handler mode
 
 Delegate mode generates fully owned handler files that call a single delegate function, plus the operationId constants file. It is intended for proxy/gateway services that own none of their handler bodies:
@@ -230,7 +238,7 @@ Golden snapshots are generated from `testdata/minimal.yaml`. Delegate mode has a
 make test-generated
 ```
 
-This test generates services into temp directories and runs `go mod init`, `go mod tidy`, `go build ./...`, and `go vet ./...` against each. `minimal` and `petstore` use `testdata/minimal.yaml` and `testdata/petstore.yaml`. `delegate` generates a delegate-mode service with a tiny local delegate package and the constants file. `prune stale tag files` regenerates a service after a tag disappears from the spec. `empty stub` and `empty delegate` use a spec with zero operations. `custom base` sets `-package-base`. `delegate package declares another name` imports a delegate package whose declared name differs from its folder. `container time imports` checks `time` imports in map and array model types. Requires network access (module downloads).
+This test generates services into temp directories and runs `go mod init`, `go mod tidy`, `go build ./...`, and `go vet ./...` against each. `minimal` and `petstore` use `testdata/minimal.yaml` and `testdata/petstore.yaml`. `delegate` generates a delegate-mode service with a tiny local delegate package and the constants file. `prune stale tag files` regenerates a service after a tag disappears from the spec. `stub op moves to another tag file` and `stub op moves to a new tag file` regenerate a stub-mode service after an operation changes its tag to an existing and to a new handler file. `empty stub` and `empty delegate` use a spec with zero operations. `custom base` sets `-package-base`. `delegate package declares another name` imports a delegate package whose declared name differs from its folder. `container time imports` checks `time` imports in map and array model types. Requires network access (module downloads).
 
 Skipped with `-short`. Flaky behavior usually indicates:
 - Missing or outdated `go.sum` entries in the project.

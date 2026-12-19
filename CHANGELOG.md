@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- In stub mode, a handler function already declared in another file of the same handler package is not generated again. The run warns and names the file, so an operation that moves to another tag, or a renamed tag, no longer produces a duplicate declaration.
+- A JSON request body is recognized by its normalized media type: `application/json` with parameters (for example `; charset=utf-8`), any letter case, and `application/*+json`. Any other request body media type warns with `REQUEST_BODY_MEDIA_TYPE_UNSUPPORTED`.
+- The `//go:generate` directive escapes `$` as `${DOLLAR}`, so a spec path that contains `$` replays unchanged through `go generate`.
+- `make verify-mod` runs `go mod tidy -diff` and no longer rewrites `go.mod` or `go.sum`. The CI build jobs fail on an untidy module.
+
 ## [0.6.0] - 2026-12-19
 
 ### Added
@@ -138,6 +147,7 @@ Re-tag of 0.1.2 — the breaking module-path migration promoted to a minor relea
 - Development and CI quality gates for build, short tests, generated-service compilation, linting, and `govulncheck`.
 - Project documentation for architecture, developer workflow, and runbook procedures.
 
+[Unreleased]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.6.0...HEAD
 [0.6.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.1...v0.4.0

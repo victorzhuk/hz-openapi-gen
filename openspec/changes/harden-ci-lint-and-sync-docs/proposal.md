@@ -34,4 +34,5 @@ None.
 ## Impact
 
 - Affected files: `.golangci.yml`, `.github/workflows/ci.yml`, `.gitlab-ci.yml`, `Makefile`, `README.md`, `docs/architecture.md`, `docs/developer-guide.md`, `docs/runbook.md`.
+- Also touched, outside the list above: `main_test.go` (one test helper adopts `fmt.Appendf`, reported by the new `modernize` linter) and `CHANGELOG.md`.
 - Zero changes to runtime CLI behavior or generated Go output.

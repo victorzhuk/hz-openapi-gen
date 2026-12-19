@@ -24,7 +24,7 @@
 - A component schema that is not an object with properties becomes a defined type (`type Status string`, `type PetList []Pet`, `type Counts map[string]int32`). `oneOf`, `anyOf`, and `allOf` components warn (`SCHEMA_ONE_OF_UNSUPPORTED`, `SCHEMA_ALLOF_UNSUPPORTED`) and emit `type <Name> any`. Inline unions use `any` and warn with the same codes. Inline request bodies warn and stay untyped. Inline response bodies stay untyped without a warning.
 - Diagnostics (`diag.Set`) collect blocking errors and non-blocking warnings, reported in a stable deterministic order.
 
-blocking name collisions include:
+Blocking name collisions include:
 
 - `DUPLICATE_HANDLER_NAME`: two operations map to the same Go handler name.
 - `DUPLICATE_FIELD_NAME`: two properties in one schema map to the same Go field.
@@ -126,7 +126,7 @@ fresh stubs, delete or rename the delegate handler files first.
 
 ## Delegate handler mode
 
-delegate mode (`-handler-mode=delegate`) dispatches each operation to one function. set `-delegate-import` (import path), `-delegate-package` (package name), and `-delegate-func` (exported function name). the package must be a Go identifier other than `_`. reserved package names: `context`, `app`, `consts`, `opid`, `ctx`, and `c`. the delegate import must differ from the generated `opid` import.
+Delegate mode (`-handler-mode=delegate`) dispatches each operation to one function. Set `-delegate-import` (import path), `-delegate-package` (package name), and `-delegate-func` (exported function name). The package must be a Go identifier other than `_`. Reserved package names: `context`, `app`, `consts`, `opid`, `ctx`, and `c`. The delegate import must differ from the generated `opid` import.
 
 In delegate mode:
 

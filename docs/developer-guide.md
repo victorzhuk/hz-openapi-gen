@@ -5,6 +5,7 @@
 |---------|---------|
 | `make test-unit` | Run unit + golden tests, skip the network-dependent compile gate |
 | `make build` | Compile source packages |
+| `make fmt-check` | Fail on unformatted Go source files without rewriting them |
 | `make lint` | Validate `.golangci.yml` and run the curated enterprise lint/static-analysis/security gate |
 | `make vulncheck` | Scan reachable source packages for known vulnerabilities |
 | `make test-generated` | Generate real services into temp dirs and run `go mod tidy`, `go build ./...`, and `go vet ./...` |
@@ -22,7 +23,7 @@ Extraction lives entirely in `internal/openapi/*`. Changes go here when you need
 
 - All Go names (handler names, model names, field names) must be computed during extraction and stored in `SpecModel`. Never compute names during rendering.
 - Add tests in `internal/openapi/*_test.go`. Use `testdata/minimal.yaml` for targeted tests and `testdata/petstore.yaml` for integration-level coverage.
-- name diagnostic codes for the construct or conflict. use `SCHEMA_*` for schema constructs and `REQUEST_BODY_*` for request bodies. collision codes include `DUPLICATE_HANDLER_NAME`, `DUPLICATE_FIELD_NAME`, and `DUPLICATE_MODEL_FILE`.
+- Name diagnostic codes for the construct or conflict. Use `SCHEMA_*` for schema constructs and `REQUEST_BODY_*` for request bodies. Collision codes include `DUPLICATE_HANDLER_NAME`, `DUPLICATE_FIELD_NAME`, and `DUPLICATE_MODEL_FILE`.
 
 ## Changing generated templates
 
@@ -125,5 +126,5 @@ The writer side of mode switches is covered by `TestWriteStubToDelegateReplacesW
 ## Adding fixtures
 
 - Place new OpenAPI specs in `testdata/*.yaml`.
-- If the spec should produce golden snapshots, run `make golden` after adding it. A new golden subdirectory will be created under `testdata/golden/` based on the spec filename.
+- `make golden` does not discover new specs. `TestGenerateGolden` and `TestGenerateDelegateGolden` in `internal/generator/generator_test.go` read `testdata/minimal.yaml` only. To snapshot a new spec, add a snapshot test in `internal/generator` (`make golden` runs that package only) that renders it and writes under a golden directory, then run `make golden` to create the files.
 - If the spec is only for extraction or writer tests, no golden update is needed.

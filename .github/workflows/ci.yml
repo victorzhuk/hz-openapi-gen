@@ -21,6 +21,7 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -34,6 +35,7 @@ jobs:
   test-short:
     name: test-short
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -42,11 +44,12 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - run: go mod download
-      - run: go test -short ./...
+      - run: go test -short -race -count=1 -timeout 2m -p 2 -parallel 2 ./...
 
   test-generated-service:
     name: test-generated-service
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -55,11 +58,12 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - run: go mod download
-      - run: go test . -run TestGeneratedServiceCompiles
+      - run: go test . -run TestGeneratedServiceCompiles -count=1 -timeout 8m -p 2 -parallel 2
 
   lint:
     name: lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -80,12 +84,13 @@ jobs:
           install-only: true
           skip-cache: true
       - run: golangci-lint config verify
+      - run: golangci-lint fmt --diff . ./internal/...
       - run: golangci-lint run . ./internal/...
 
   vulnerability:
     name: vulnerability
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6

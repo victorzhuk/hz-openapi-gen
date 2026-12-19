@@ -26,15 +26,15 @@ go install github.com/victorzhuk/hz-openapi-gen@latest
 hz-openapi-gen --version
 ```
 
-for `go generate`, pin the generator in the service's `go.mod`:
+For `go generate`, pin the generator in the service's `go.mod`:
 
 ```sh
 go get -tool github.com/victorzhuk/hz-openapi-gen@latest
 ```
 
-run `go generate ./...` from the service module after generating `generate.go`.
-the directive runs the pinned version and resolves `-spec` from the output directory.
-it replays a custom `-package-base`, delegate mode and its `-delegate-*` options,
+Run `go generate ./...` from the service module after generating `generate.go`.
+The directive runs the pinned version and resolves `-spec` from the output directory.
+It replays a custom `-package-base`, delegate mode and its `-delegate-*` options,
 and `-strict=false` when set.
 
 ## What it generates
@@ -95,8 +95,8 @@ when already present, regardless of markers.
 | `-delegate-import` | _(empty)_ | delegate import path. Required in delegate mode. Must differ from the generated `opid` import and contain no whitespace, quotes, or control characters |
 | `-delegate-package` | _(empty)_ | delegate package name. Required in delegate mode. Must be a Go identifier other than `_` or a reserved name (`context`, `app`, `consts`, `opid`, `ctx`, `c`) |
 | `-delegate-func` | _(empty)_ | exported Go function name. Required in delegate mode |
-| `-strict` | `true` | reject missing `operationId` values. `false` lets stub mode synthesize names. delegate mode still requires `operationId`. |
-| `--version` | _(flag)_ | print version and exit |
+| `-strict` | `true` | reject missing `operationId` values. `false` lets stub mode synthesize names. Delegate mode still requires `operationId`. |
+| `-version` | `false` | print the version and exit |
 
 Exit codes: `0` success or help (`-h`, `--help`) · `1` spec parse, validation,
 or generation error · `2` usage error (including positional arguments and
@@ -104,19 +104,19 @@ invalid options) · `3` unsafe overwrite or removal refused.
 
 ## How it works
 
-`load → extract → map → render → write`
+`load → extract → render → write`
 
 - **load** (`internal/openapi`): `libopenapi.NewDocument` + `BuildV3Model`.
-- **extract**: walk paths and `components.schemas` in source order into a
-  resolved `SpecModel` (Go types, names, and Hertz paths all computed here).
-- **map**: OpenAPI schema → Go type (`{id}` path params → `:id`; `operationId`
-  → exported handler name with initialisms preserved, e.g. `getUserById` →
-  `GetUserByID`).
+  Swagger 2.0 documents are rejected here.
+- **extract** (`internal/openapi`): walk paths and `components.schemas` in source
+  order into a `SpecModel`. Go types, names, and Hertz paths are all computed
+  here (`{id}` path params → `:id`; `operationId` → exported handler name with
+  initialisms preserved, e.g. `getUserById` → `GetUserByID`).
 - **render** (`internal/generator`): `text/template`, then `gocode.FormatGo` with a
   hard failure on invalid Go.
 - **write** (`internal/writer`): preflight checks the plan before any generated
   file changes. Writes stay inside `-out` and replace each file atomically.
-  The three modes are `cover`, `create`, and `merge`.
+  The three modes are `WriteCover`, `WriteCreate`, and `WriteMerge`.
 
 ### Delegate handler mode
 
@@ -158,13 +158,14 @@ stub↔delegate switches.
 ```sh
 make test-unit       # unit + golden tests, skip compile gate
 make build           # compile source packages
+make fmt-check       # fail on unformatted Go source files
 make lint            # validate config and run lint/static-analysis/security
 make vulncheck       # reachable vulnerability scan
 make test-generated  # full generated-service compile gate
 make golden          # refresh golden snapshots
 ```
 
-GitLab CI runs the same gates as parallel quality jobs: build, short tests, generated-service compile, lint, and vulnerability scan.
+GitLab CI and GitHub Actions run the same gates as parallel quality jobs: build, short tests with the race detector, generated-service compile, format check and lint, and vulnerability scan.
 
 ## Limitations
 
@@ -173,12 +174,12 @@ Prototype scope (deferred, not broken):
 - OpenAPI **3.x only** (Swagger 2.0 is rejected).
 - JSON request/response bodies only; non-JSON media types are ignored.
 - `oneOf`, `anyOf`, and `allOf` use `any` and warn: fields with `SCHEMA_ONE_OF_UNSUPPORTED` / `SCHEMA_ALLOF_UNSUPPORTED`, component schemas with the same codes.
-- a `$ref` is typed only when it targets an existing `#/components/schemas/<name>`. Any other reference that reaches extraction falls back to `any` (`SCHEMA_REF_UNSUPPORTED`) or to an untyped request (`REQUEST_BODY_REF_UNSUPPORTED`). A reference the loader cannot resolve fails the run before extraction.
+- A `$ref` is typed only when it targets an existing `#/components/schemas/<name>`. Any other reference that reaches extraction falls back to `any` (`SCHEMA_REF_UNSUPPORTED`) or to an untyped request (`REQUEST_BODY_REF_UNSUPPORTED`). A reference the loader cannot resolve fails the run before extraction.
 - Path parameters declared on a PathItem are inherited by its operations; an operation parameter with the same `name` and `in` overrides the inherited one.
 - inline request bodies stay untyped and warn with `REQUEST_BODY_INLINE_UNSUPPORTED`.
 - inline response bodies stay untyped without a warning.
-- a component schema with neither `type` nor properties, such as `enum` alone, becomes an empty struct without a warning.
-- nested inline objects are not modeled as named structs.
+- A component schema with neither `type` nor properties, such as `enum` alone, becomes an empty struct without a warning.
+- Nested inline objects are not modeled as named structs.
 - Two operations with the same method and Hertz route (for example `GET /users/{id}` and `GET /users/{userId}`) fail with `DUPLICATE_ROUTE`, even with `-strict=false`. A path with a partial-segment parameter (`{name}.{ext}`) or a literal colon in a segment warns with `HERTZ_PATH_UNSUPPORTED`.
 - Path/query parameters are extracted (with Hertz bind tags) but not yet
   assembled into request structs; handlers bind the JSON body only.

@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Generated models use `any` instead of `interface{}`.
 - A `$ref` is typed only when it targets an existing `#/components/schemas/<name>`. Other references warn with `SCHEMA_REF_UNSUPPORTED` or `REQUEST_BODY_REF_UNSUPPORTED` and fall back to `any` or an untyped request.
+- CI and the Makefile bound every test run with a deadline and worker caps, and the CI short-test job runs with the race detector.
+- CI fails on unformatted Go files, and `make fmt-check` reports them locally without rewriting files.
+- The linter enforces specific, explained `//nolint` directives, enables `modernize`, and drops `bodyclose`, `rowserrcheck`, and `sqlclosecheck`.
+- The CI vulnerability scan is a blocking job.
 
 ### Fixed
 
@@ -25,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Delegate mode omits `biz/opid/opid.go` for a spec with zero operations and removes the generated constants file when regeneration drops the last operation. A hand-written file at that path stays, even with `-force`.
 - Generated handlers always bind the delegate import with an explicit alias, so the imported package may declare a different name.
 - A JSON property name with a backtick produces a valid struct tag.
+- The README flag table, the runbook and the developer guide match the CLI, the tests, and the golden workflow.
 
 ## [0.5.0] - 2026-12-18
 

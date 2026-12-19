@@ -434,7 +434,7 @@ func writeDelegate(t *testing.T, outDir, packageName string) {
 	t.Helper()
 	dir := filepath.Join(outDir, "internal", "public")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "public.go"), []byte(fmt.Sprintf(delegateSource, packageName)), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "public.go"), fmt.Appendf(nil, delegateSource, packageName), 0o644))
 }
 
 func TestRunPopulatedDelegateBecomesEmpty(t *testing.T) {

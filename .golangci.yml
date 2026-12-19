@@ -14,7 +14,6 @@ linters:
     - ineffassign
     - staticcheck
     - unused
-    - bodyclose
     - contextcheck
     - copyloopvar
     - durationcheck
@@ -27,6 +26,7 @@ linters:
     - gosec
     - makezero
     - misspell
+    - modernize
     - nilerr
     - nilnesserr
     - nilnil
@@ -37,8 +37,6 @@ linters:
     - prealloc
     - predeclared
     - revive
-    - rowserrcheck
-    - sqlclosecheck
     - testifylint
     - unconvert
     - unparam
@@ -52,6 +50,9 @@ linters:
         - fmt.Fprint
         - fmt.Fprintf
         - fmt.Fprintln
+    nolintlint:
+      require-specific: true
+      require-explanation: true
     govet:
       enable-all: true
       disable:
@@ -93,8 +94,6 @@ linters:
   exclusions:
     generated: strict
     warn-unused: true
-    paths:
-      - testdata/
     rules:
       - path: _test\.go
         linters:
@@ -106,8 +105,6 @@ formatters:
     - goimports
   exclusions:
     generated: strict
-    paths:
-      - testdata/
 
 issues:
   max-issues-per-linter: 0

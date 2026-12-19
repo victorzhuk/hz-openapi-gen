@@ -1,11 +1,3 @@
-DOTENV ?= .env
-DOTENV_FILE := $(firstword $(wildcard $(DOTENV) .env.example))
-
-ifneq (,$(DOTENV_FILE))
-include $(DOTENV_FILE)
-export
-endif
-
 BIN_DIR ?= bin
 BINARY  := $(BIN_DIR)/hz-openapi-gen
 
@@ -19,7 +11,7 @@ SRC_PKGS := . ./internal/...
 .DEFAULT_GOAL := help
 
 .PHONY: help build install clean \
-        fmt lint lint-new test test-unit test-race test-generated \
+        fmt fmt-check lint lint-new test test-unit test-race test-generated \
         verify-mod vulncheck golden
 
 # ── Help ──────────────────────────────────────────────────────────────
@@ -49,6 +41,10 @@ clean:
 fmt:
 	golangci-lint fmt $(SRC_PKGS)
 
+## fmt-check: fail on unformatted Go source files without rewriting them
+fmt-check:
+	golangci-lint fmt --diff $(SRC_PKGS)
+
 ## lint: verify config and run the linter (source packages only)
 lint:
 	golangci-lint config verify
@@ -60,19 +56,19 @@ lint-new:
 
 ## test: run all tests
 test:
-	go test ./...
+	timeout 10m go test -timeout 8m -p 2 -parallel 2 ./...
 
 ## test-unit: run unit tests only (-short)
 test-unit:
-	go test -short ./...
+	timeout 10m go test -short -timeout 2m -p 2 -parallel 2 ./...
 
 ## test-race: run all tests under the race detector
 test-race:
-	go test -race ./...
+	timeout 10m go test -race -timeout 8m -p 2 -parallel 2 ./...
 
 ## test-generated: build and vet the generated golden service (needs network)
 test-generated:
-	go test . -run TestGeneratedServiceCompiles -count 1
+	timeout 10m go test . -run TestGeneratedServiceCompiles -count=1 -timeout 8m -p 2 -parallel 2
 
 ## verify-mod: tidy modules and verify they are clean
 verify-mod:
@@ -87,4 +83,4 @@ vulncheck:
 
 ## golden: regenerate golden output snapshots from testdata specs
 golden:
-	UPDATE_GOLDEN=1 go test ./internal/generator/...
+	UPDATE_GOLDEN=1 timeout 10m go test -timeout 2m -p 2 -parallel 2 ./internal/generator/...

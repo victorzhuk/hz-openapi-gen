@@ -19,7 +19,9 @@
 - Paths are iterated in source order; `components.schemas` in source order.
 - `operationId` becomes the exported Go handler name (`FuncName`) via `openapi.Exported`, preserving known initialisms (e.g. `getUserByID` → `GetUserByID`).
 - OpenAPI path templates are rewritten to Hertz syntax (`{id}` → `:id`) by `openapi.hertzPath`.
-- schema `$ref` pointers resolve to Go type names. inline `oneOf`, `anyOf`, and `allOf` fields use `interface{}` and warn. inline request bodies warn and stay untyped. inline response bodies stay untyped without a warning.
+- PathItem parameters are inherited by each operation; an operation parameter with the same `name` and `in` replaces the inherited one.
+- A schema `$ref` resolves to a Go type name only when it targets an existing top-level `#/components/schemas/<name>`. Other references warn (`SCHEMA_REF_UNSUPPORTED`, `REQUEST_BODY_REF_UNSUPPORTED`) and fall back to `any` or an untyped request. References the loader cannot resolve fail the load.
+- A component schema that is not an object with properties becomes a defined type (`type Status string`, `type PetList []Pet`, `type Counts map[string]int32`). `oneOf`, `anyOf`, and `allOf` components warn (`SCHEMA_ONE_OF_UNSUPPORTED`, `SCHEMA_ALLOF_UNSUPPORTED`) and emit `type <Name> any`. Inline unions use `any` and warn with the same codes. Inline request bodies warn and stay untyped. Inline response bodies stay untyped without a warning.
 - Diagnostics (`diag.Set`) collect blocking errors and non-blocking warnings, reported in a stable deterministic order.
 
 blocking name collisions include:
@@ -27,6 +29,9 @@ blocking name collisions include:
 - `DUPLICATE_HANDLER_NAME`: two operations map to the same Go handler name.
 - `DUPLICATE_FIELD_NAME`: two properties in one schema map to the same Go field.
 - `DUPLICATE_MODEL_FILE`: two schemas map to the same model file.
+- `DUPLICATE_ROUTE`: two operations share a method and a Hertz route, because Hertz matches `:param` segments by position.
+
+`HERTZ_PATH_UNSUPPORTED` is a warning for a path segment with a partial parameter (`{name}.{ext}`) or a literal colon.
 
 All Go names, types, and Hertz paths are fully computed during extraction. The generator package never touches `libopenapi`.
 
@@ -39,7 +44,7 @@ The CLI and `generator.Generate` share option checks through `generator.Validate
 | # | Kind | Mode | File(s) |
 |---|------|------|---------|
 | 1 | router | `WriteCover` | `biz/router/register.go` |
-| 2 | opid | `WriteCover` | `biz/opid/opid.go` (delegate mode only) |
+| 2 | opid | `WriteCover` | `biz/opid/opid.go` (delegate mode, at least one operation) |
 | 3 | handler | `WriteMerge` (stub) / `WriteCover` (delegate) | `biz/handler/{tag}.go` (one per tag) |
 | 4 | model | `WriteCover` | `biz/model/{schema}.go` (one per schema) |
 | 5 | main | `WriteCreate` | `main.go` (optional, `-generate-main`) |
@@ -49,7 +54,7 @@ The CLI and `generator.Generate` share option checks through `generator.Validate
 
 In delegate mode, handlers render from the `delegateHandler` template and write as `WriteCover` with `DoNotEditMarker` (fully owned, replaced on regen). In the default stub mode they render from `handler`/`handlerFunc` and write as `WriteMerge` with `GeneratedMarker` (extension points).
 
-Templates are defined as named Go constants in `templates.go` and rendered with `text/template`. Complete files go through `render`, which applies `hzutil.FormatGo` (`go/format.Source`) with a hard failure on invalid Go. Standalone handler functions go through `renderHandlerFunc`, which returns raw function snippets — these are never formatted as standalone Go files because `go/format.Source` requires a complete file.
+Templates are defined as named Go constants in `templates.go` and rendered with `text/template` from typed structs with `missingkey=error`, so an unknown field fails the render. A spec with zero operations renders `register.go` without the handler import. Complete files go through `render`, which applies `hzutil.FormatGo` (`go/format.Source`) with a hard failure on invalid Go. Standalone handler functions go through `renderHandlerFunc`, which returns raw function snippets — these are never formatted as standalone Go files because `go/format.Source` requires a complete file.
 
 ### 4. Write (`internal/writer`)
 
@@ -127,6 +132,8 @@ In delegate mode:
 
 - Handlers render from the `delegateHandler` template and write as `WriteCover` with `DoNotEditMarker`. Each handler calls `<package>.<func>(ctx, c, opid.<Operation>)` and is replaced wholesale on regeneration.
 - An operationId constants file (`biz/opid/opid.go`, kind `opid`, `WriteCover`, `DoNotEditMarker`) is emitted from the `opidConstants` template — one exported constant per operation, named like the handler func and valued with the verbatim `operationId`. This makes the dispatch key a single source of truth: a spec rename changes the constant and fails to compile in callers.
+- With zero operations the constants file is not emitted. The run passes `biz/opid/opid.go` to the writer as a stale file: a copy with `DoNotEditMarker` is removed, and any other file at that path is kept even with `-force`.
+- Generated handlers always bind the delegate import with an explicit alias, so the imported package may declare another name.
 - Every selected operation must have a non-empty `operationId`, regardless of `-strict`; otherwise generation fails before any file is written.
 
 Safe mode switches: `WriteCover` accepts either `DoNotEditMarker` or `GeneratedMarker`, so a stub→delegate switch regenerates the tool-owned handler files without global `-force`. A delegate→stub switch is the inverse — merge keeps the existing delegate bodies and emits a per-function warning (see [Handler merge semantics](#handler-merge-semantics)).

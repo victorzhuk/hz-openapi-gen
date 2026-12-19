@@ -34,6 +34,10 @@ type Options struct {
 	DryRun         bool
 	Force          bool
 	OwnedCoverDirs []string
+	// StaleFiles lists generated files outside the owned directories that the
+	// current run no longer emits. Only a file carrying DoNotEditMarker is
+	// removed; a hand-written file survives even under Force.
+	StaleFiles []string
 }
 
 type Result struct {
@@ -207,6 +211,12 @@ func Write(files []generator.GeneratedFile, opts Options) (res Result, retErr er
 	if err != nil {
 		return res, err
 	}
+	stale, err := planStaleFileRemovals(root, opts.StaleFiles, seen)
+	if err != nil {
+		return res, err
+	}
+	removals = append(removals, stale...)
+	sort.Slice(removals, func(i, j int) bool { return removals[i].rel < removals[j].rel })
 	if len(staleModels) > 0 {
 		if err := checkPreservedStubs(root, handlerDirs, plannedModes, staleModels); err != nil {
 			return res, err
@@ -515,6 +525,40 @@ func planRemovals(root *os.Root, owned []ownedDir, handlerDirs map[string]struct
 	}
 	sort.Slice(removals, func(i, j int) bool { return removals[i].rel < removals[j].rel })
 	return removals, staleModels, nil
+}
+
+func planStaleFileRemovals(root *os.Root, files []string, planned map[string]struct{}) ([]removal, error) {
+	if root == nil {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(files))
+	var removals []removal
+	for _, f := range files {
+		rawOS := filepath.FromSlash(f)
+		if !filepath.IsLocal(rawOS) {
+			return nil, fmt.Errorf("stale file %q escapes output directory", f)
+		}
+		relOS := filepath.Clean(rawOS)
+		rel := filepath.ToSlash(relOS)
+		if _, dup := seen[rel]; dup {
+			continue
+		}
+		seen[rel] = struct{}{}
+		if _, ok := planned[rel]; ok {
+			continue
+		}
+		if err := rejectSymlinkComponents(root, relOS); err != nil {
+			return nil, fmt.Errorf("inspect %s: %w", rel, err)
+		}
+		content, exists, err := readUnderRoot(root, relOS)
+		if err != nil {
+			return nil, err
+		}
+		if exists && hasMarker(content, generator.DoNotEditMarker) {
+			removals = append(removals, removal{rel: rel, relOS: relOS})
+		}
+	}
+	return removals, nil
 }
 
 func modelTypeNames(src []byte) (map[string]struct{}, error) {

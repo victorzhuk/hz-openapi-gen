@@ -4,6 +4,9 @@ import (
 	"os"
 	"testing"
 
+	"github.com/pb33f/libopenapi/datamodel/high/base"
+	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
+	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -260,4 +263,367 @@ paths:
 `
 	_, d := extract(t, spec, true)
 	assert.True(t, d.HasErrors(), "duplicate operationId must be rejected")
+}
+
+func extractCodes(d *diag.Set) map[string]int {
+	codes := map[string]int{}
+	for _, item := range d.Errors() {
+		codes[item.Code]++
+	}
+	for _, item := range d.Warnings() {
+		codes[item.Code]++
+	}
+	return codes
+}
+
+func TestHandlerFileFromTag(t *testing.T) {
+	cases := map[string]string{
+		"---":      "generated.go",
+		"   ":      "default.go",
+		" pets ":   "pets.go",
+		"shop-ops": "shop_ops.go",
+	}
+	for tag, want := range cases {
+		t.Run(tag, func(t *testing.T) {
+			spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /x:
+    get: {operationId: getX, tags: ['` + tag + `'], responses: {'200': {description: ok}}}
+`
+			sm, d := extract(t, spec, true)
+			require.False(t, d.HasErrors())
+			require.Len(t, sm.Operations, 1)
+			assert.Equal(t, want, sm.Operations[0].HandlerFile)
+		})
+	}
+}
+
+func TestPathItemParametersInherited(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: getUser
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer}
+        - name: id
+          in: query
+          schema: {type: integer}
+        - name: cursor
+          in: query
+          schema: {type: string}
+      responses: {'200': {description: ok}}
+    delete:
+      operationId: deleteUser
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: integer, format: int64}
+      responses: {'200': {description: ok}}
+    patch:
+      operationId: putUser
+      responses: {'200': {description: ok}}
+`
+	sm, d := extract(t, spec, true)
+	require.False(t, d.HasErrors())
+	require.Len(t, sm.Operations, 3)
+
+	params := func(funcName string) [][3]string {
+		for _, op := range sm.Operations {
+			if op.FuncName == funcName {
+				out := make([][3]string, 0, len(op.Parameters))
+				for _, p := range op.Parameters {
+					out = append(out, [3]string{p.Name, p.In, p.GoType})
+				}
+				return out
+			}
+		}
+		return nil
+	}
+
+	assert.Equal(t, [][3]string{{"id", "path", "string"}}, params("PutUser"), "operation without parameters inherits the PathItem parameter")
+	assert.Equal(t, [][3]string{{"id", "path", "int64"}}, params("DeleteUser"), "operation parameter overrides the inherited pair")
+	assert.Equal(t, [][3]string{{"id", "path", "string"}, {"limit", "query", "int"}, {"id", "query", "int"}, {"cursor", "query", "string"}},
+		params("GetUser"), "the inherited parameter leads, new pairs keep declaration order")
+}
+
+func TestDuplicateRoute(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /users/{id}:
+    get: {operationId: getUserA, responses: {'200': {description: ok}}}
+  /users/{userId}:
+    get: {operationId: getUserB, responses: {'200': {description: ok}}}
+`
+	_, strict := extract(t, spec, true)
+	errs := strict.Errors()
+	require.Len(t, errs, 1)
+	assert.Equal(t, "DUPLICATE_ROUTE", errs[0].Code)
+	assert.Equal(t, "GET /users/{userId}", errs[0].Location)
+
+	_, relaxed := extract(t, spec, false)
+	assert.Equal(t, 1, extractCodes(relaxed)["DUPLICATE_ROUTE"], "a relaxed run still blocks the collision")
+}
+
+func TestDistinctRoutesOnSameShape(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /users/{id}:
+    get: {operationId: getUser, responses: {'200': {description: ok}}}
+    delete: {operationId: deleteUser, responses: {'200': {description: ok}}}
+  /users/{id}/items/{itemId}:
+    get: {operationId: listItems, responses: {'200': {description: ok}}}
+  /users/{id}/items/{other}:
+    post: {operationId: addItem, responses: {'200': {description: ok}}}
+`
+	sm, d := extract(t, spec, true)
+	require.False(t, d.HasErrors())
+	assert.NotContains(t, extractCodes(d), "DUPLICATE_ROUTE")
+	assert.Len(t, sm.Operations, 4)
+}
+
+func TestUnsupportedHertzPath(t *testing.T) {
+	cases := map[string]string{
+		"partial segment": "/files/{name}.{ext}",
+		"literal colon":   "/archive/{id}:meta",
+		"adjacent params": "/a/{x}{y}",
+	}
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  '` + path + `':
+    get: {operationId: getX, responses: {'200': {description: ok}}}
+`
+			sm, d := extract(t, spec, true)
+			require.False(t, d.HasErrors())
+			assert.Equal(t, 1, extractCodes(d)["HERTZ_PATH_UNSUPPORTED"])
+			require.Len(t, sm.Operations, 1, "the warning does not drop the operation")
+		})
+	}
+	t.Run("plain template is clean", func(t *testing.T) {
+		_, d := extract(t, `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /a/{x}/b/{y}:
+    get: {operationId: getX, responses: {'200': {description: ok}}}
+`, true)
+		assert.Empty(t, d.Warnings())
+	})
+}
+
+func TestComponentDefinedTypes(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        id: {type: integer}
+    Status:
+      type: string
+      enum: [active, inactive]
+    PetList:
+      type: array
+      items: {$ref: '#/components/schemas/Pet'}
+    Counts:
+      type: object
+      additionalProperties: {type: integer, format: int32}
+    Seen:
+      additionalProperties: {type: string, format: date-time}
+    Loose:
+      type: object
+      additionalProperties: true
+    Closed:
+      type: object
+      additionalProperties: false
+      properties:
+        a: {type: string}
+    Sealed: {type: object, additionalProperties: false}
+    Score:
+      type: number
+      format: float
+    Flag:
+      type: boolean
+    Empty: {}
+`
+	sm, d := extract(t, spec, true)
+	require.False(t, d.HasErrors())
+	assert.Empty(t, d.Warnings())
+
+	got := map[string]ModelDef{}
+	for _, m := range sm.Models {
+		got[m.Name] = m
+	}
+	want := map[string]string{
+		"Status": "string", "PetList": "[]Pet", "Counts": "map[string]int32",
+		"Seen": "map[string]time.Time", "Loose": "map[string]any", "Score": "float32", "Flag": "bool",
+	}
+	for name, underlying := range want {
+		assert.Equal(t, underlying, got[name].UnderlyingType, "schema %s", name)
+		assert.Empty(t, got[name].Fields, "schema %s must not carry struct fields", name)
+	}
+	for _, name := range []string{"Pet", "Closed", "Sealed", "Empty"} {
+		assert.Empty(t, got[name].UnderlyingType, "schema %s stays a struct", name)
+	}
+	assert.Len(t, got["Closed"].Fields, 1)
+	assert.Len(t, got["Pet"].Fields, 1)
+	assert.Empty(t, got["Sealed"].Fields, "a closed object without properties is an empty struct")
+	assert.True(t, got["Seen"].UsesTime(), "a defined map of date-time strings needs the time import")
+	assert.False(t, got["Counts"].UsesTime())
+}
+
+func TestComponentUnionWarnsAndUsesAny(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		code string
+	}{
+		"oneOf": {"oneOf: [{type: string}, {type: integer}]", codeOneOfUnsupported},
+		"anyOf": {"anyOf: [{type: string}, {type: integer}]", codeOneOfUnsupported},
+		"allOf": {"allOf: [{type: object, properties: {a: {type: string}}}]", codeAllOfUnsupported},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    Choice:
+      ` + tc.body + `
+`
+			sm, d := extract(t, spec, true)
+			require.False(t, d.HasErrors())
+			codes := extractCodes(d)
+			assert.Equal(t, 1, codes[tc.code], "codes %v", codes)
+			assert.Len(t, codes, 1, "one warning per component schema")
+			require.Len(t, sm.Models, 1)
+			assert.Equal(t, "any", sm.Models[0].UnderlyingType)
+			assert.Empty(t, sm.Models[0].Fields)
+		})
+	}
+}
+
+func refProxy(ref string) *base.SchemaProxy {
+	return base.CreateSchemaProxyRef(ref)
+}
+
+func refDocument() (*v3.Document, *v3.Operation, *base.Schema) {
+	doc := &v3.Document{
+		Components: &v3.Components{Schemas: orderedmap.New[string, *base.SchemaProxy]()},
+	}
+	user := &base.Schema{Type: []string{"object"}}
+	user.Properties = orderedmap.New[string, *base.SchemaProxy]()
+	doc.Components.Schemas.Set("User", base.CreateSchemaProxy(user))
+	doc.Paths = &v3.Paths{PathItems: orderedmap.New[string, *v3.PathItem]()}
+	op := &v3.Operation{OperationId: "createUser"}
+	item := &v3.PathItem{Get: op}
+	doc.Paths.PathItems.Set("/users", item)
+	return doc, op, user
+}
+
+func refJSONBody(ref string) *v3.RequestBody {
+	media := &v3.MediaType{Schema: refProxy(ref)}
+	content := orderedmap.New[string, *v3.MediaType]()
+	content.Set(jsonMedia, media)
+	return &v3.RequestBody{Content: content}
+}
+
+// The loader rejects unresolved references before extraction, so these cases
+// build the document model directly.
+func TestUnsupportedRefReachingExtraction(t *testing.T) {
+	cases := map[string]struct {
+		ref  string
+		code string
+	}{
+		"deep property pointer": {"#/components/schemas/User/properties/id", codeSchemaRef},
+		"foreign component":     {"#/components/parameters/Other", codeSchemaRef},
+		"missing schema":        {"#/components/schemas/Ghost", codeSchemaRef},
+		"nested schema key":     {"#/components/schemas/nested/User", codeSchemaRef},
+		"empty schema key":      {"#/components/schemas/", codeSchemaRef},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			doc, op, user := refDocument()
+			user.Properties.Set("r", refProxy(tc.ref))
+			op.RequestBody = refJSONBody(tc.ref)
+
+			var d diag.Set
+			sm := Extract(doc, ExtractOptions{Strict: true}, &d)
+			require.False(t, d.HasErrors())
+			codes := extractCodes(&d)
+			assert.Equal(t, 1, codes[codeSchemaRef], "codes %v", codes)
+			assert.Equal(t, 1, codes[codeRequestBodyRef], "codes %v", codes)
+			assert.Equal(t, "any", sm.Models[0].Fields[0].GoType)
+			assert.Empty(t, sm.Operations[0].RequestModel)
+		})
+	}
+
+	t.Run("top-level component schema binds", func(t *testing.T) {
+		doc, op, user := refDocument()
+		user.Properties.Set("r", refProxy("#/components/schemas/User"))
+		op.RequestBody = refJSONBody("#/components/schemas/User")
+
+		var d diag.Set
+		sm := Extract(doc, ExtractOptions{Strict: true}, &d)
+		assert.Empty(t, d.Warnings())
+		assert.Equal(t, "User", sm.Models[0].Fields[0].GoType)
+		assert.Equal(t, "User", sm.Operations[0].RequestModel)
+	})
+}
+
+func TestInlineRequestBodyStaysUntyped(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /users:
+    post:
+      operationId: createUser
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object}
+      responses: {'200': {description: ok}}
+`
+	sm, d := extract(t, spec, true)
+	require.False(t, d.HasErrors())
+	assert.Equal(t, 1, extractCodes(d)[codeRequestBodyInline])
+	assert.Empty(t, sm.Operations[0].RequestModel)
+}
+
+func TestLoadRejectsUnresolvedReference(t *testing.T) {
+	_, err := Load([]byte(`openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /x:
+    get:
+      responses:
+        '200':
+          $ref: '#/components/responses/Missing'
+`))
+	require.Error(t, err, "a reference the loader cannot resolve fails before extraction")
 }

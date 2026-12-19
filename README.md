@@ -146,6 +146,8 @@ named like the handler func and valued with the verbatim `operationId`. A spec
 rename changes the constant, so a gateway switching on it fails to compile
 instead of drifting into a silent runtime miss.
 
+A spec with zero operations emits no `biz/opid/opid.go`. Regenerating such a spec removes the generated constants file and stale owned handlers; a hand-written `opid.go` stays, even with `-force`.
+
 Delegate-mode handler files carry the DO-NOT-EDIT marker and are replaced
 wholesale on regeneration. Every selected operation must have a non-empty
 `operationId` in delegate mode. See the [Runbook](docs/runbook.md) for safe
@@ -170,10 +172,14 @@ Prototype scope (deferred, not broken):
 
 - OpenAPI **3.x only** (Swagger 2.0 is rejected).
 - JSON request/response bodies only; non-JSON media types are ignored.
-- `oneOf`, `anyOf`, and inline `allOf` fields use `interface{}`. inline `allOf` warns with `SCHEMA_ALLOF_UNSUPPORTED`.
+- `oneOf`, `anyOf`, and `allOf` use `any` and warn: fields with `SCHEMA_ONE_OF_UNSUPPORTED` / `SCHEMA_ALLOF_UNSUPPORTED`, component schemas with the same codes.
+- a `$ref` is typed only when it targets an existing `#/components/schemas/<name>`. Any other reference that reaches extraction falls back to `any` (`SCHEMA_REF_UNSUPPORTED`) or to an untyped request (`REQUEST_BODY_REF_UNSUPPORTED`). A reference the loader cannot resolve fails the run before extraction.
+- Path parameters declared on a PathItem are inherited by its operations; an operation parameter with the same `name` and `in` overrides the inherited one.
 - inline request bodies stay untyped and warn with `REQUEST_BODY_INLINE_UNSUPPORTED`.
 - inline response bodies stay untyped without a warning.
+- a component schema with neither `type` nor properties, such as `enum` alone, becomes an empty struct without a warning.
 - nested inline objects are not modeled as named structs.
+- Two operations with the same method and Hertz route (for example `GET /users/{id}` and `GET /users/{userId}`) fail with `DUPLICATE_ROUTE`, even with `-strict=false`. A path with a partial-segment parameter (`{name}.{ext}`) or a literal colon in a segment warns with `HERTZ_PATH_UNSUPPORTED`.
 - Path/query parameters are extracted (with Hertz bind tags) but not yet
   assembled into request structs; handlers bind the JSON body only.
 - No business logic, auth, middleware, or database code is generated. Handlers

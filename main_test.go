@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -259,6 +261,248 @@ func TestRunValidateOnlyDelegateRequiresOperationID(t *testing.T) {
 	assert.Contains(t, stderr.String(), "delegate mode requires operationId for operation GET /x")
 	_, statErr := os.Stat(outDir)
 	require.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+const collidingRoutesSpec = `openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /users/{id}:
+    get: {operationId: getUserA, responses: {'200': {description: ok}}}
+  /users/{userId}:
+    get: {operationId: getUserB, responses: {'200': {description: ok}}}
+`
+
+const distinctMethodsSpec = `openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /users/{id}:
+    get: {operationId: getUser, responses: {'200': {description: ok}}}
+    delete: {operationId: deleteUser, responses: {'200': {description: ok}}}
+`
+
+const schemaOnlySpec = `openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    Status: {type: string, enum: [active, inactive]}
+    Seen:
+      type: object
+      description: When each id was last seen.
+      additionalProperties: {type: string, format: date-time}
+`
+
+const timeContainerSpec = `openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /events:
+    post:
+      operationId: createEvent
+      tags: [events]
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Event'}
+      responses: {'200': {description: ok}}
+components:
+  schemas:
+    Event:
+      type: object
+      required: [seen]
+      properties:
+        seen: {type: object, additionalProperties: {type: string, format: date-time}}
+        grid: {type: array, items: {type: array, items: {type: string, format: date-time}}}
+        stamps: {$ref: '#/components/schemas/Stamps'}
+        note:
+          type: string
+          description: |
+            Free text.
+            //go:generate not a directive
+    Stamps:
+      type: array
+      items: {type: string, format: date-time}
+`
+
+func writeSpec(t *testing.T, dir, content string) string {
+	t.Helper()
+	p := filepath.Join(dir, "openapi.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
+	return p
+}
+
+func assertNoDir(t *testing.T, p string) {
+	t.Helper()
+	_, err := os.Stat(p)
+	require.ErrorIs(t, err, os.ErrNotExist, "%s must not exist", p)
+}
+
+func TestRunDuplicateRouteBlocksEvenWhenRelaxed(t *testing.T) {
+	spec := writeSpec(t, t.TempDir(), collidingRoutesSpec)
+
+	t.Run("validate-only", func(t *testing.T) {
+		outDir := filepath.Join(t.TempDir(), "out")
+		var stderr bytes.Buffer
+		err := run([]string{"-spec=" + spec, "-out=" + outDir, "-validate-only", "-strict=false"}, &bytes.Buffer{}, &stderr)
+		assert.Equal(t, exitError, exitCode(err))
+		assert.Contains(t, stderr.String(), "DUPLICATE_ROUTE: GET /users/{userId}")
+		assertNoDir(t, outDir)
+	})
+
+	t.Run("generate", func(t *testing.T) {
+		outDir := filepath.Join(t.TempDir(), "out")
+		var stderr bytes.Buffer
+		err := run([]string{"-spec=" + spec, "-out=" + outDir, "-module=example.com/svc", "-strict=false"}, &bytes.Buffer{}, &stderr)
+		assert.Equal(t, exitError, exitCode(err))
+		assert.Contains(t, stderr.String(), "DUPLICATE_ROUTE")
+		assertNoDir(t, outDir)
+	})
+}
+
+func TestRunDistinctMethodsRegisterIndependently(t *testing.T) {
+	dir := t.TempDir()
+	spec := writeSpec(t, dir, distinctMethodsSpec)
+	outDir := filepath.Join(dir, "out")
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, run([]string{"-spec=" + spec, "-out=" + outDir, "-module=example.com/svc"}, &stdout, &stderr))
+	assert.NotContains(t, stderr.String(), "DUPLICATE_ROUTE")
+	assert.Contains(t, stdout.String(), "extracted 2 operations")
+
+	router, err := os.ReadFile(filepath.Join(outDir, "biz", "router", "register.go"))
+	require.NoError(t, err)
+	assert.Contains(t, string(router), `h.GET("/users/:id", handler.GetUser)`)
+	assert.Contains(t, string(router), `h.DELETE("/users/:id", handler.DeleteUser)`)
+}
+
+func TestRunSeparatesLoaderAndExtractorFailures(t *testing.T) {
+	specs := map[string]struct {
+		content  string
+		reported string
+	}{
+		"malformed yaml": {"openapi: [unclosed", "parse openapi document"},
+		"unresolved reference": {`openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /x:
+    get:
+      responses:
+        '200':
+          $ref: '#/components/responses/Missing'
+`, "build openapi 3.x model"},
+		"missing operationId": {noOperationIDSpec, "OPENAPI_OPERATION_ID_MISSING"},
+		"colliding routes":    {collidingRoutesSpec, "DUPLICATE_ROUTE"},
+	}
+	for name, tc := range specs {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			spec := writeSpec(t, dir, tc.content)
+			outDir := filepath.Join(dir, "out")
+			var stderr bytes.Buffer
+			err := run([]string{"-spec=" + spec, "-out=" + outDir, "-module=example.com/svc"}, &bytes.Buffer{}, &stderr)
+			assert.Equal(t, exitError, exitCode(err))
+			assert.Contains(t, stderr.String(), tc.reported)
+			if strings.Contains(tc.reported, "openapi") {
+				assert.NotContains(t, stderr.String(), "validation failed", "a load failure must not look like a diagnostic report")
+			}
+			assertNoDir(t, outDir)
+		})
+	}
+}
+
+func delegateArgs(spec, outDir, module string) []string {
+	return []string{
+		"-spec=" + spec,
+		"-out=" + outDir,
+		"-module=" + module,
+		"-handler-mode=delegate",
+		"-delegate-import=" + module + "/internal/public",
+		"-delegate-package=public",
+		"-delegate-func=Serve",
+	}
+}
+
+const delegateSource = `package %s
+
+import (
+	"context"
+
+	"github.com/cloudwego/hertz/pkg/app"
+)
+
+func Serve(ctx context.Context, c *app.RequestContext, operationID string) {}
+`
+
+func writeDelegate(t *testing.T, outDir, packageName string) {
+	t.Helper()
+	dir := filepath.Join(outDir, "internal", "public")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "public.go"), []byte(fmt.Sprintf(delegateSource, packageName)), 0o644))
+}
+
+func TestRunPopulatedDelegateBecomesEmpty(t *testing.T) {
+	dir := t.TempDir()
+	minimal, err := os.ReadFile(minimalSpec)
+	require.NoError(t, err)
+	specPath := writeSpec(t, dir, string(minimal))
+	outDir := filepath.Join(dir, "service")
+	args := delegateArgs(specPath, outDir, "example.com/service")
+	require.NoError(t, run(args, &bytes.Buffer{}, &bytes.Buffer{}))
+
+	const opidPath = "biz/opid/opid.go"
+	opidFile := filepath.Join(outDir, "biz", "opid", "opid.go")
+	generated, err := os.ReadFile(opidFile)
+	require.NoError(t, err)
+	unrelatedDir := filepath.Join(outDir, "biz", "opid")
+	require.NoError(t, os.WriteFile(filepath.Join(unrelatedDir, "notes.txt"), []byte("keep"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(outDir, "biz", "model", "manual.go"), []byte("package model\n\ntype Manual struct{}\n"), 0o644))
+
+	require.NoError(t, os.WriteFile(specPath, []byte(schemaOnlySpec), 0o644))
+
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, run(append(slices.Clone(args), "-dry-run"), &stdout, &stderr))
+	assert.Contains(t, stdout.String(), "  - "+opidPath+"\n")
+	assert.Contains(t, stdout.String(), "  - biz/handler/health.go\n")
+	after, err := os.ReadFile(opidFile)
+	require.NoError(t, err, "dry-run must leave the constants file in place")
+	assert.Equal(t, generated, after)
+
+	stdout.Reset()
+	require.NoError(t, run(args, &stdout, &bytes.Buffer{}))
+	assert.Contains(t, stdout.String(), "removed "+opidPath+"\n")
+	assertNoDir(t, opidFile)
+	assertNoDir(t, filepath.Join(outDir, "biz", "handler", "health.go"))
+	notes, err := os.ReadFile(filepath.Join(unrelatedDir, "notes.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(notes))
+	_, err = os.Stat(filepath.Join(outDir, "biz", "model", "manual.go"))
+	require.NoError(t, err)
+
+	stdout.Reset()
+	require.NoError(t, run(args, &stdout, &bytes.Buffer{}))
+	assert.NotContains(t, stdout.String(), "removed ")
+
+	writeDelegate(t, outDir, "public")
+	runGo(t, outDir, "mod", "init", "example.com/service")
+	runGo(t, outDir, "mod", "tidy")
+	runGo(t, outDir, "build", "./...")
+	runGo(t, outDir, "vet", "./...")
+}
+
+func TestRunEmptyDelegateKeepsHandWrittenConstants(t *testing.T) {
+	dir := t.TempDir()
+	specPath := writeSpec(t, dir, schemaOnlySpec)
+	outDir := filepath.Join(dir, "service")
+	opidFile := filepath.Join(outDir, "biz", "opid", "opid.go")
+	require.NoError(t, os.MkdirAll(filepath.Dir(opidFile), 0o755))
+	handWritten := []byte("package opid\n\nconst Custom = \"custom\"\n")
+	require.NoError(t, os.WriteFile(opidFile, handWritten, 0o644))
+
+	args := delegateArgs(specPath, outDir, "example.com/service")
+	var stdout bytes.Buffer
+	require.NoError(t, run(append(slices.Clone(args), "-force"), &stdout, &bytes.Buffer{}))
+	assert.NotContains(t, stdout.String(), "removed")
+	got, err := os.ReadFile(opidFile)
+	require.NoError(t, err)
+	assert.Equal(t, handWritten, got)
 }
 
 func TestResolveVersion(t *testing.T) {
@@ -599,6 +843,74 @@ func Serve(ctx context.Context, c *app.RequestContext, operationID string) {}
 		runGo(t, outDir, "mod", "tidy")
 		runGo(t, outDir, "build", "./...")
 		runGo(t, outDir, "vet", "./...")
+	})
+
+	build := func(t *testing.T, dir, module string) {
+		t.Helper()
+		runGo(t, dir, "mod", "init", module)
+		runGo(t, dir, "mod", "tidy")
+		runGo(t, dir, "build", "./...")
+		runGo(t, dir, "vet", "./...")
+	}
+	module := "example.com/service"
+
+	t.Run("empty stub", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := writeSpec(t, dir, schemaOnlySpec)
+		outDir := filepath.Join(dir, "service")
+		require.NoError(t, run([]string{"-spec=" + specPath, "-out=" + outDir, "-module=" + module, "-generate-main"}, &bytes.Buffer{}, &bytes.Buffer{}))
+		assertNoDir(t, filepath.Join(outDir, "biz", "handler"))
+		build(t, outDir, module)
+	})
+
+	t.Run("empty delegate", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := writeSpec(t, dir, schemaOnlySpec)
+		outDir := filepath.Join(dir, "service")
+		require.NoError(t, run(delegateArgs(specPath, outDir, module), &bytes.Buffer{}, &bytes.Buffer{}))
+		assertNoDir(t, filepath.Join(outDir, "biz", "opid", "opid.go"))
+		writeDelegate(t, outDir, "public")
+		build(t, outDir, module)
+	})
+
+	t.Run("custom base", func(t *testing.T) {
+		dir := t.TempDir()
+		outDir := filepath.Join(dir, "service")
+		require.NoError(t, run([]string{
+			"-spec=" + minimalSpec,
+			"-out=" + outDir,
+			"-module=" + module,
+			"-package-base=api/v1",
+			"-generate-main",
+		}, &bytes.Buffer{}, &bytes.Buffer{}))
+		_, err := os.Stat(filepath.Join(outDir, "api", "v1", "router", "register.go"))
+		require.NoError(t, err)
+		build(t, outDir, module)
+	})
+
+	t.Run("delegate package declares another name", func(t *testing.T) {
+		dir := t.TempDir()
+		outDir := filepath.Join(dir, "service")
+		args := delegateArgs(minimalSpec, outDir, module)
+		require.NoError(t, run(args, &bytes.Buffer{}, &bytes.Buffer{}))
+		writeDelegate(t, outDir, "gateway")
+		build(t, outDir, module)
+	})
+
+	t.Run("container time imports", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := writeSpec(t, dir, timeContainerSpec)
+		outDir := filepath.Join(dir, "service")
+		require.NoError(t, run([]string{"-spec=" + specPath, "-out=" + outDir, "-module=" + module, "-generate-main"}, &bytes.Buffer{}, &bytes.Buffer{}))
+		for _, model := range []string{"event.go", "stamps.go"} {
+			src, err := os.ReadFile(filepath.Join(outDir, "biz", "model", model))
+			require.NoError(t, err)
+			assert.Contains(t, string(src), "import \"time\"", model)
+		}
+		src, err := os.ReadFile(filepath.Join(outDir, "biz", "model", "event.go"))
+		require.NoError(t, err)
+		assert.Contains(t, string(src), "// Free text. //go:generate not a directive\n\tNote string")
+		build(t, outDir, module)
 	})
 }
 

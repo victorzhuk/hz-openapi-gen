@@ -36,9 +36,24 @@ func TestFileStem(t *testing.T) {
 		"GetWindows":        "get_windows_gen",
 		"PingAmd64":         "ping_amd64_gen",
 		"unit_test":         "unit_test_gen",
+		"---":               "generated",
+		"   ":               "generated",
+		"///":               "generated",
 	}
 	for in, want := range cases {
 		assert.Equal(t, want, FileStem(in), "FileStem(%q)", in)
+	}
+}
+
+func TestExportedPrefixesNonIdentifierLead(t *testing.T) {
+	cases := map[string]string{
+		"1st":   "X1st",
+		"_priv": "Priv",
+		"中":     "X中",
+		"A":     "A",
+	}
+	for in, want := range cases {
+		assert.Equal(t, want, Exported(in), "Exported(%q)", in)
 	}
 }
 

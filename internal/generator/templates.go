@@ -3,6 +3,7 @@ package generator
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -18,18 +19,70 @@ const (
 	DelegateMarker = "// delegated"
 )
 
+type routerData struct {
+	HandlerImport string
+	Routes        []routeLine
+}
+
+type routeLine struct{ Stmt string }
+
+type handlerData struct {
+	ModelImport string
+	NeedModel   bool
+	Handlers    []openapi.OpDef
+}
+
+type delegateHandlerData struct {
+	DelegateImport  string
+	DelegatePackage string
+	DelegateFunc    string
+	OpidImport      string
+	Handlers        []openapi.OpDef
+}
+
+type opidData struct {
+	Operations []opidConstant
+}
+
+type opidConstant struct {
+	ConstName   string
+	OperationID string
+}
+
+type modelData struct {
+	Model    openapi.ModelDef
+	NeedTime bool
+}
+
+type mainData struct {
+	RouterImport string
+}
+
+type generateData struct {
+	GenModule string
+	SpecPath  string
+	Module    string
+	Flags     []string
+}
+
+// jsonTag returns the complete struct tag literal. A JSON name with a backtick
+// cannot sit inside a raw string, so it becomes an interpreted string literal.
 func jsonTag(f openapi.FieldDef) string {
-	if f.Required {
-		return fmt.Sprintf("json:%q", f.JSONName)
+	val := f.JSONName
+	if !f.Required {
+		val += ",omitempty"
 	}
-	return fmt.Sprintf("json:%q", f.JSONName+",omitempty")
+	if strings.ContainsRune(val, '`') {
+		return strconv.Quote("json:" + strconv.Quote(val))
+	}
+	return "`json:" + strconv.Quote(val) + "`"
 }
 
 func comment(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-var tmpl = template.Must(template.New("hz").Funcs(template.FuncMap{
+var tmpl = template.Must(template.New("hz").Option("missingkey=error").Funcs(template.FuncMap{
 	"jsonTag": jsonTag,
 	"comment": comment,
 }).Parse(routerTmpl + handlerTmpl + handlerFuncTmpl + modelTmpl + mainTmpl + generateTmpl + delegateHandlerTmpl + opidConstantsTmpl))
@@ -41,8 +94,10 @@ package router
 
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
+{{- if .HandlerImport}}
 
 	"{{.HandlerImport}}"
+{{- end}}
 )
 
 func GeneratedRegister(h *server.Hertz) {
@@ -102,11 +157,18 @@ import "time"
 {{- with comment .Description}}
 // {{$name}} {{.}}
 {{- end}}
+{{- if .UnderlyingType}}
+type {{.Name}} {{.UnderlyingType}}
+{{- else}}
 type {{.Name}} struct {
 {{- range .Fields}}
-	{{.Name}} {{.GoType}} ` + "`{{jsonTag .}}`" + `
+{{- with comment .Description}}
+	// {{.}}
+{{- end}}
+	{{.Name}} {{.GoType}} {{jsonTag .}}
 {{- end}}
 }
+{{- end}}
 {{- end}}
 {{end}}`
 

@@ -1,12 +1,19 @@
 package generator
 
 import (
+	"bytes"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,7 +215,6 @@ func TestValidateOperations(t *testing.T) {
 		Method:      "GET",
 		OpenAPIPath: "/items",
 		HertzPath:   "/items",
-		Tag:         "items",
 		HandlerFile: "items.go",
 	}}}
 
@@ -241,7 +247,6 @@ func TestCommentsFoldLineBreaks(t *testing.T) {
 			OpenAPIPath: "/items",
 			HertzPath:   "/items",
 			Summary:     "first line\nsecond   line\n\tthird",
-			Tag:         "items",
 			HandlerFile: "items.go",
 		}},
 		Models: []openapi.ModelDef{{
@@ -297,7 +302,6 @@ func TestGenerateDirectiveFlags(t *testing.T) {
 			Method:      "GET",
 			OpenAPIPath: "/items",
 			HertzPath:   "/items",
-			Tag:         "items",
 			HandlerFile: "items.go",
 		}},
 	}
@@ -437,7 +441,6 @@ func TestGenerateValidatesOptions(t *testing.T) {
 		Method:      "GET",
 		OpenAPIPath: "/items",
 		HertzPath:   "/items",
-		Tag:         "items",
 		HandlerFile: "items.go",
 	}
 	spec := openapi.SpecModel{Operations: []openapi.OpDef{op}}
@@ -474,7 +477,6 @@ func TestGenerateValidatesOptions(t *testing.T) {
 			Method:      "GET",
 			OpenAPIPath: "/items",
 			HertzPath:   "/items",
-			Tag:         "items",
 			HandlerFile: "items.go",
 		}}}
 		files, err := Generate(missing, opts)
@@ -493,7 +495,6 @@ func TestGenerateDirectiveQuotesSpecPathWithSpaces(t *testing.T) {
 			Method:      "GET",
 			OpenAPIPath: "/items",
 			HertzPath:   "/items",
-			Tag:         "items",
 			HandlerFile: "items.go",
 		}},
 	}
@@ -518,4 +519,205 @@ func generateFileContent(t *testing.T, files []GeneratedFile) string {
 	}
 	t.Fatal("no generate file rendered")
 	return ""
+}
+
+func generateFromYAML(t *testing.T, spec string, opts Options) []GeneratedFile {
+	t.Helper()
+	doc, err := openapi.Load([]byte(spec))
+	require.NoError(t, err)
+	var d diag.Set
+	model := openapi.Extract(doc, openapi.ExtractOptions{Strict: true}, &d)
+	require.False(t, d.HasErrors())
+	files, err := Generate(model, opts)
+	require.NoError(t, err)
+	return files
+}
+
+func generateContent(t *testing.T, files []GeneratedFile, p string) string {
+	t.Helper()
+	for _, f := range files {
+		if f.Path == p {
+			return string(f.Content)
+		}
+	}
+	t.Fatalf("no generated file at %s", p)
+	return ""
+}
+
+const schemaOnlySpec = "openapi: 3.0.3\n" +
+	"info: {title: t, version: 1.0.0}\n" +
+	"paths: {}\n" +
+	"components:\n" +
+	"  schemas:\n" +
+	"    Status:\n" +
+	"      type: string\n" +
+	"      description: |\n" +
+	"        Account status.\n" +
+	"        Lines fold.\n" +
+	"    Odd:\n" +
+	"      type: object\n" +
+	"      properties:\n" +
+	"        \"a`b\": {type: string}\n"
+
+func TestSchemaOnlySpecOmitsHandlerAndOpID(t *testing.T) {
+	for name, opts := range map[string]Options{
+		"stub":     {Module: "example.com/service"},
+		"delegate": validDelegateOptions(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := generateFromYAML(t, schemaOnlySpec, opts)
+			for _, f := range files {
+				assert.NotEqual(t, "opid", f.Kind, "zero operations must not emit a constants file")
+				assert.NotEqual(t, "handler", f.Kind)
+			}
+			router := generateContent(t, files, "biz/router/register.go")
+			assert.NotContains(t, router, "example.com/service/biz/handler")
+			assert.Contains(t, router, "func GeneratedRegister(h *server.Hertz) {\n}")
+		})
+	}
+}
+
+func TestModelDefinedTypesRender(t *testing.T) {
+	files := generateFromYAML(t, schemaOnlySpec, Options{Module: "example.com/service"})
+	status := generateContent(t, files, "biz/model/status.go")
+	assert.Contains(t, status, "// Status Account status. Lines fold.\ntype Status string\n")
+	assert.NotContains(t, status, "struct")
+
+	odd := generateContent(t, files, "biz/model/odd.go")
+	assert.Contains(t, odd, "\"json:\\\"a`b,omitempty\\\"\"\n")
+	assert.NotContains(t, odd, "`json:\"a`b")
+}
+
+func TestModelUnionAndContainerTypesRender(t *testing.T) {
+	spec := "openapi: 3.0.3\n" +
+		"info: {title: t, version: 1.0.0}\n" +
+		"paths: {}\n" +
+		"components:\n" +
+		"  schemas:\n" +
+		"    Pet: {type: object, properties: {id: {type: integer}}}\n" +
+		"    PetList: {type: array, items: {$ref: '#/components/schemas/Pet'}}\n" +
+		"    Counts: {type: object, additionalProperties: {type: integer, format: int32}}\n" +
+		"    Choice: {oneOf: [{type: string}, {type: integer}]}\n" +
+		"    Composite: {allOf: [{type: object, properties: {a: {type: string}}}]}\n"
+	doc, err := openapi.Load([]byte(spec))
+	require.NoError(t, err)
+	var d diag.Set
+	model := openapi.Extract(doc, openapi.ExtractOptions{Strict: true}, &d)
+	require.False(t, d.HasErrors())
+	files, err := Generate(model, Options{Module: "example.com/service"})
+	require.NoError(t, err)
+
+	want := map[string]string{
+		"biz/model/pet_list.go":  "type PetList []Pet\n",
+		"biz/model/counts.go":    "type Counts map[string]int32\n",
+		"biz/model/choice.go":    "type Choice any\n",
+		"biz/model/composite.go": "type Composite any\n",
+	}
+	for p, decl := range want {
+		src := generateContent(t, files, p)
+		assert.Contains(t, src, decl)
+		assert.NotContains(t, src, "struct")
+	}
+}
+
+func TestBacktickJSONNameAndFieldComment(t *testing.T) {
+	spec := openapi.SpecModel{Models: []openapi.ModelDef{{
+		Name: "Odd",
+		Fields: []openapi.FieldDef{
+			{Name: "Tick", JSONName: "a`b", GoType: "string", Required: true},
+			{Name: "Opt", JSONName: "c`d", GoType: "int"},
+			{Name: "Quoted", JSONName: `q"r`, GoType: "int", Required: true},
+			{Name: "Noted", JSONName: "n", GoType: "string", Required: true, Description: "line one\n//go:generate evil\n\tline   three"},
+		},
+	}}}
+	files, err := Generate(spec, Options{Module: "example.com/service"})
+	require.NoError(t, err)
+	src := generateContent(t, files, "biz/model/odd.go")
+	assert.NotContains(t, src, "`json:\"a`b\"`")
+	assert.NotContains(t, src, "\n//go:generate", "a description must not become a directive")
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "odd.go", src, parser.ParseComments)
+	require.NoError(t, err)
+	var fields []string
+	var tags []reflect.StructTag
+	var comments []*ast.CommentGroup
+	ast.Inspect(file, func(n ast.Node) bool {
+		field, ok := n.(*ast.Field)
+		if !ok {
+			return true
+		}
+		fields = append(fields, field.Names[0].Name)
+		raw, err := strconv.Unquote(field.Tag.Value)
+		require.NoError(t, err)
+		tags = append(tags, reflect.StructTag(raw))
+		if field.Doc != nil {
+			comments = append(comments, field.Doc)
+		}
+		return true
+	})
+	require.Equal(t, []string{"Tick", "Opt", "Quoted", "Noted"}, fields)
+	assert.Equal(t, "a`b", tags[0].Get("json"))
+	assert.Equal(t, "c`d,omitempty", tags[1].Get("json"))
+	assert.Equal(t, `q"r`, tags[2].Get("json"))
+	assert.Equal(t, "n", tags[3].Get("json"))
+	require.Len(t, comments, 1)
+	assert.Equal(t, "// line one //go:generate evil line three", comments[0].List[0].Text)
+	assert.Len(t, comments[0].List, 1, "the description folds to one comment line")
+}
+
+func TestModelFieldDescriptionAndAnyTypes(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    Wrap:
+      type: object
+      properties:
+        raw: {description: 'Anything
+          goes', oneOf: [{type: string}, {type: integer}]}
+        open: {type: object, description: free-form bag, properties: {x: {type: string}}}
+        when: {type: array, items: {type: string, format: date-time}, description: stamps}
+`
+	files := generateFromYAML(t, spec, Options{Module: "example.com/service"})
+	wrap := generateContent(t, files, "biz/model/wrap.go")
+	assert.Contains(t, wrap, "// Anything goes\n\tRaw any `json:\"raw,omitempty\"`")
+	assert.Contains(t, wrap, "// free-form bag\n\tOpen map[string]any `json:\"open,omitempty\"`")
+	assert.Contains(t, wrap, "// stamps\n\tWhen []time.Time `json:\"when,omitempty\"`")
+	assert.Contains(t, wrap, "import \"time\"")
+	assert.NotContains(t, wrap, "interface{}")
+}
+
+func TestDelegateAliasIsExplicit(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /x:
+    get: {operationId: getX, responses: {'200': {description: ok}}}
+`
+	cases := map[string][2]string{
+		"basename differs from alias": {"example.com/service/internal/gateway", "public"},
+		"basename equals alias":       {"example.com/service/internal/public", "public"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			opts := validDelegateOptions()
+			opts.DelegateImport = tc[0]
+			opts.DelegatePackage = tc[1]
+			files := generateFromYAML(t, spec, opts)
+			handler := generateContent(t, files, "biz/handler/default.go")
+			assert.Contains(t, handler, tc[1]+" \""+tc[0]+"\"")
+			assert.Contains(t, handler, tc[1]+".Serve(ctx, c, opid.GetX)")
+		})
+	}
+}
+
+func TestTemplatesRejectMissingKeys(t *testing.T) {
+	probe := template.Must(tmpl.New("probe").Parse("{{.Missing}}"))
+	err := probe.ExecuteTemplate(&bytes.Buffer{}, "probe", map[string]any{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Missing")
 }

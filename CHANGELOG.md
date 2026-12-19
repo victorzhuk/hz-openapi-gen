@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Component schemas that are not objects with properties become defined Go types: `type Status string`, `type PetList []Pet`, `type Counts map[string]int32`. `oneOf`, `anyOf`, and `allOf` component schemas emit `type <Name> any` and warn with `SCHEMA_ONE_OF_UNSUPPORTED` or `SCHEMA_ALLOF_UNSUPPORTED`.
+- Model fields with a `description` get a folded doc comment.
+- Path parameters declared on a PathItem are inherited by its operations. An operation parameter with the same `name` and `in` overrides the inherited one.
+
+### Changed
+
+- Generated models use `any` instead of `interface{}`.
+- A `$ref` is typed only when it targets an existing `#/components/schemas/<name>`. Other references warn with `SCHEMA_REF_UNSUPPORTED` or `REQUEST_BODY_REF_UNSUPPORTED` and fall back to `any` or an untyped request.
+
+### Fixed
+
+- A tag without alphanumeric characters no longer produces a hidden `.go` handler file; the handler goes to `generated.go`.
+- Two operations with the same method and Hertz route (`GET /users/{id}` and `GET /users/{userId}`) fail with `DUPLICATE_ROUTE`, even with `-strict=false`. A partial-segment parameter or a literal colon in a path segment warns with `HERTZ_PATH_UNSUPPORTED`.
+- A spec with zero operations generates `register.go` without the handler import, so the output compiles.
+- Delegate mode omits `biz/opid/opid.go` for a spec with zero operations and removes the generated constants file when regeneration drops the last operation. A hand-written file at that path stays, even with `-force`.
+- Generated handlers always bind the delegate import with an explicit alias, so the imported package may declare a different name.
+- A JSON property name with a backtick produces a valid struct tag.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

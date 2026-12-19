@@ -225,7 +225,7 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 	}
 	files = append(files, routerFile)
 
-	if opts.HandlerMode == HandlerModeDelegate {
+	if opts.HandlerMode == HandlerModeDelegate && len(spec.Operations) > 0 {
 		opidFile, err := renderOpIDConstants(spec, base)
 		if err != nil {
 			return nil, err
@@ -246,8 +246,8 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 	files = append(files, modelFiles...)
 
 	if opts.GenerateMain {
-		content, err := render("main", map[string]any{
-			"RouterImport": hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "router")),
+		content, err := render("main", mainData{
+			RouterImport: hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "router")),
 		})
 		if err != nil {
 			return nil, err
@@ -256,11 +256,11 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 	}
 
 	if opts.GenerateGoGenerate {
-		content, err := render("generate", map[string]any{
-			"GenModule": generatorModule,
-			"SpecPath":  opts.SpecPath,
-			"Module":    opts.Module,
-			"Flags":     goGenerateFlags(opts, base),
+		content, err := render("generate", generateData{
+			GenModule: generatorModule,
+			SpecPath:  opts.SpecPath,
+			Module:    opts.Module,
+			Flags:     goGenerateFlags(opts, base),
 		})
 		if err != nil {
 			return nil, err
@@ -302,21 +302,15 @@ func goGenerateFlags(opts Options, base string) []string {
 }
 
 func renderOpIDConstants(spec openapi.SpecModel, base string) (GeneratedFile, error) {
-	type constDef struct {
-		ConstName   string
-		OperationID string
-	}
-	ops := make([]constDef, 0, len(spec.Operations))
+	ops := make([]opidConstant, 0, len(spec.Operations))
 	for i := range spec.Operations {
 		op := &spec.Operations[i]
-		ops = append(ops, constDef{
+		ops = append(ops, opidConstant{
 			ConstName:   op.FuncName,
 			OperationID: op.OperationID,
 		})
 	}
-	content, err := render("opidConstants", map[string]any{
-		"Operations": ops,
-	})
+	content, err := render("opidConstants", opidData{Operations: ops})
 	if err != nil {
 		return GeneratedFile{}, err
 	}
@@ -329,17 +323,16 @@ func renderOpIDConstants(spec openapi.SpecModel, base string) (GeneratedFile, er
 }
 
 func renderRouter(spec openapi.SpecModel, opts Options, base string) (GeneratedFile, error) {
-	type routeLine struct{ Stmt string }
 	routes := make([]routeLine, 0, len(spec.Operations))
 	for i := range spec.Operations {
 		op := &spec.Operations[i]
 		routes = append(routes, routeLine{Stmt: routerStmt(op.Method, op.HertzPath, op.FuncName)})
 	}
-	handlerDir := hzutil.SubDir(base, "handler")
-	content, err := render("router", map[string]any{
-		"HandlerImport": hzutil.SubPackage(opts.Module, handlerDir),
-		"Routes":        routes,
-	})
+	data := routerData{Routes: routes}
+	if len(spec.Operations) > 0 {
+		data.HandlerImport = hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "handler"))
+	}
+	content, err := render("router", data)
 	if err != nil {
 		return GeneratedFile{}, err
 	}
@@ -365,18 +358,19 @@ func renderHandlers(spec openapi.SpecModel, opts Options, base string) ([]Genera
 
 	handlerDir := hzutil.SubDir(base, "handler")
 	opidImport := hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "opid"))
+	modelImport := hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "model"))
 
 	var files []GeneratedFile
 	for _, hf := range order {
 		handlers := groups[hf]
 
 		if opts.HandlerMode == HandlerModeDelegate {
-			content, err := render("delegateHandler", map[string]any{
-				"DelegateImport":  opts.DelegateImport,
-				"DelegatePackage": opts.DelegatePackage,
-				"DelegateFunc":    opts.DelegateFunc,
-				"OpidImport":      opidImport,
-				"Handlers":        handlers,
+			content, err := render("delegateHandler", delegateHandlerData{
+				DelegateImport:  opts.DelegateImport,
+				DelegatePackage: opts.DelegatePackage,
+				DelegateFunc:    opts.DelegateFunc,
+				OpidImport:      opidImport,
+				Handlers:        handlers,
 			})
 			if err != nil {
 				return nil, err
@@ -390,9 +384,6 @@ func renderHandlers(spec openapi.SpecModel, opts Options, base string) ([]Genera
 			continue
 		}
 
-		modelDir := hzutil.SubDir(base, "model")
-		modelImport := hzutil.SubPackage(opts.Module, modelDir)
-
 		needModel := false
 		for i := range handlers {
 			if handlers[i].RequestModel != "" {
@@ -401,10 +392,10 @@ func renderHandlers(spec openapi.SpecModel, opts Options, base string) ([]Genera
 			}
 		}
 
-		content, err := render("handler", map[string]any{
-			"ModelImport": modelImport,
-			"NeedModel":   needModel,
-			"Handlers":    handlers,
+		content, err := render("handler", handlerData{
+			ModelImport: modelImport,
+			NeedModel:   needModel,
+			Handlers:    handlers,
 		})
 		if err != nil {
 			return nil, err
@@ -455,10 +446,7 @@ func renderModels(spec openapi.SpecModel, base string) ([]GeneratedFile, error) 
 	modelDir := hzutil.SubDir(base, "model")
 	var files []GeneratedFile
 	for _, m := range spec.Models {
-		content, err := render("model", map[string]any{
-			"Model":    m,
-			"NeedTime": m.UsesTime(),
-		})
+		content, err := render("model", modelData{Model: m, NeedTime: m.UsesTime()})
 		if err != nil {
 			return nil, err
 		}

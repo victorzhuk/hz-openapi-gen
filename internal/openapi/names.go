@@ -30,7 +30,7 @@ func Exported(s string) string {
 	if out == "" {
 		return "Generated"
 	}
-	if r, _ := utf8.DecodeRuneInString(out); !unicode.IsLetter(r) || unicode.ToUpper(r) == unicode.ToLower(r) {
+	if r, _ := utf8.DecodeRuneInString(out); !unicode.IsLetter(r) || (!unicode.IsUpper(r) && !unicode.IsLower(r)) {
 		out = "X" + out
 	}
 	return out
@@ -51,10 +51,15 @@ var reservedFileSuffixes = func() map[string]bool {
 }()
 
 // FileStem converts a name into a lower_snake_case file stem (without extension).
-// A stem ending in a reserved build segment gets a _gen suffix: such names make
-// go build drop or specialize the file.
+// A name without alphanumeric characters yields "generated", because an empty
+// stem names a hidden ".go" file that go build ignores. A stem ending in a
+// reserved build segment gets a _gen suffix: such names make go build drop or
+// specialize the file.
 func FileStem(s string) string {
 	stem := snake(s)
+	if stem == "" {
+		return "generated"
+	}
 	last := stem
 	if i := strings.LastIndex(stem, "_"); i >= 0 {
 		last = stem[i+1:]
@@ -118,13 +123,4 @@ func pascalWord(w string) string {
 	}
 	r[0] = unicode.ToUpper(r[0])
 	return string(r)
-}
-
-// refName extracts the schema name from a local $ref like
-// "#/components/schemas/User".
-func refName(ref string) string {
-	if i := strings.LastIndex(ref, "/"); i >= 0 {
-		return ref[i+1:]
-	}
-	return ref
 }

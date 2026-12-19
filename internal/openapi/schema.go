@@ -1,6 +1,8 @@
 package openapi
 
 import (
+	"strings"
+
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	"github.com/pb33f/libopenapi/orderedmap"
 
@@ -8,40 +10,62 @@ import (
 )
 
 const (
-	codeOneOfUnsupported   = "SCHEMA_ONE_OF_UNSUPPORTED"
-	codeAllOfUnsupported   = "SCHEMA_ALLOF_UNSUPPORTED"
-	codeInlineObject       = "SCHEMA_INLINE_OBJECT_UNSUPPORTED"
-	codeSchemaBuild        = "SCHEMA_BUILD_ERROR"
-	codeDuplicateField     = "DUPLICATE_FIELD_NAME"
-	codeDuplicateModelFile = "DUPLICATE_MODEL_FILE"
+	codeOneOfUnsupported  = "SCHEMA_ONE_OF_UNSUPPORTED"
+	codeAllOfUnsupported  = "SCHEMA_ALLOF_UNSUPPORTED"
+	codeInlineObject      = "SCHEMA_INLINE_OBJECT_UNSUPPORTED"
+	codeSchemaBuild       = "SCHEMA_BUILD_ERROR"
+	codeSchemaRef         = "SCHEMA_REF_UNSUPPORTED"
+	codeDuplicateField    = "DUPLICATE_FIELD_NAME"
+	codeDuplicateModel    = "DUPLICATE_MODEL_FILE"
+	codeRequestBodyRef    = "REQUEST_BODY_REF_UNSUPPORTED"
+	codeRequestBodyInline = "REQUEST_BODY_INLINE_UNSUPPORTED"
 )
+
+const componentSchemasRef = "#/components/schemas/"
+
+// schemaRefName resolves a $ref to a component schema name. Only an exact
+// top-level reference to a known schema matches; the loader may resolve deeper
+// or foreign pointers, but no generated type corresponds to them.
+func schemaRefName(ref string, known map[string]bool) (string, bool) {
+	name, ok := strings.CutPrefix(ref, componentSchemasRef)
+	if !ok || name == "" || strings.Contains(name, "/") || !known[name] {
+		return "", false
+	}
+	return name, true
+}
 
 // goTypeForProxy maps a schema reference into a Go type. A $ref becomes the
 // referenced model's name; everything else resolves through goTypeForSchema.
-func goTypeForProxy(sp *base.SchemaProxy, loc string, d *diag.Set) string {
+func goTypeForProxy(sp *base.SchemaProxy, loc string, d *diag.Set, known map[string]bool) string {
 	if sp == nil {
-		return "interface{}"
+		return "any"
 	}
 	if sp.IsReference() {
-		return Exported(refName(sp.GetReference()))
+		ref := sp.GetReference()
+		name, ok := schemaRefName(ref, known)
+		if !ok {
+			d.Warnf(codeSchemaRef, loc, "$ref %q is not a component schema; using any", ref)
+			return "any"
+		}
+		return Exported(name)
 	}
 	sch := sp.Schema()
 	if sch == nil {
-		d.Warnf(codeSchemaBuild, loc, "could not resolve schema (%v); using interface{}", sp.GetBuildError())
-		return "interface{}"
+		d.Warnf(codeSchemaBuild, loc, "could not resolve schema (%v); using any", sp.GetBuildError())
+		return "any"
 	}
-	return goTypeForSchema(sch, loc, d)
+	return goTypeForSchema(sch, loc, d, known)
 }
 
 // goTypeForSchema applies the spec's OpenAPI-schema -> Go-type mapping table.
-func goTypeForSchema(sch *base.Schema, loc string, d *diag.Set) string {
+func goTypeForSchema(sch *base.Schema, loc string, d *diag.Set, known map[string]bool) string {
 	switch {
 	case len(sch.OneOf) > 0 || len(sch.AnyOf) > 0:
-		d.Warnf(codeOneOfUnsupported, loc, "oneOf/anyOf is not supported in this prototype; using interface{}")
-		return "interface{}"
+		d.Warnf(codeOneOfUnsupported, loc, "oneOf/anyOf is not supported in this prototype; using any")
+		return "any"
 	case len(sch.AllOf) > 0:
-		d.Warnf(codeAllOfUnsupported, loc, "inline allOf is not supported as a field type; using interface{}")
-		return "interface{}"
+		d.Warnf(codeAllOfUnsupported, loc, "inline allOf is not supported as a field type; using any")
+		return "any"
 	}
 
 	switch firstType(sch.Type) {
@@ -71,22 +95,22 @@ func goTypeForSchema(sch *base.Schema, loc string, d *diag.Set) string {
 	case "boolean":
 		return "bool"
 	case "array":
-		elem := "interface{}"
+		elem := "any"
 		if sch.Items != nil && sch.Items.IsA() {
-			elem = goTypeForProxy(sch.Items.A, loc, d)
+			elem = goTypeForProxy(sch.Items.A, loc, d, known)
 		}
 		return "[]" + elem
 	case "object", "":
 		if sch.AdditionalProperties != nil && sch.AdditionalProperties.IsA() {
-			return "map[string]" + goTypeForProxy(sch.AdditionalProperties.A, loc, d)
+			return "map[string]" + goTypeForProxy(sch.AdditionalProperties.A, loc, d, known)
 		}
 		if hasEntries(sch.Properties) {
-			d.Warnf(codeInlineObject, loc, "inline object schema is not supported; using map[string]interface{}")
-			return "map[string]interface{}"
+			d.Warnf(codeInlineObject, loc, "inline object schema is not supported; using map[string]any")
+			return "map[string]any"
 		}
-		return "interface{}"
+		return "any"
 	default:
-		return "interface{}"
+		return "any"
 	}
 }
 

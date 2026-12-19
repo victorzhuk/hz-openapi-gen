@@ -2,7 +2,6 @@ package openapi
 
 import (
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/pb33f/libopenapi/datamodel/high/base"
@@ -21,22 +20,31 @@ const jsonMedia = "application/json"
 // Extract walks a resolved OpenAPI 3.x model in source order and returns a
 // generator-ready SpecModel, recording any problems in d.
 func Extract(doc *v3.Document, opts ExtractOptions, d *diag.Set) SpecModel {
-	spec := SpecModel{}
-	if doc.Info != nil {
-		spec.Title = doc.Info.Title
-		spec.Version = doc.Info.Version
+	known := knownSchemas(doc)
+	return SpecModel{
+		Operations: extractOperations(doc, opts, d, known),
+		Models:     extractModels(doc, d, known),
 	}
-	spec.Operations = extractOperations(doc, opts, d)
-	spec.Models = extractModels(doc, d)
-	return spec
 }
 
-func extractOperations(doc *v3.Document, opts ExtractOptions, d *diag.Set) []OpDef {
+func knownSchemas(doc *v3.Document) map[string]bool {
+	known := map[string]bool{}
+	if doc.Components == nil || doc.Components.Schemas == nil {
+		return known
+	}
+	for name := range doc.Components.Schemas.FromOldest() {
+		known[name] = true
+	}
+	return known
+}
+
+func extractOperations(doc *v3.Document, opts ExtractOptions, d *diag.Set, known map[string]bool) []OpDef {
 	var ops []OpDef
 	if doc.Paths == nil || doc.Paths.PathItems == nil {
 		return ops
 	}
 	seenFunc := map[string]string{}
+	seenRoute := map[string]string{}
 	for path, item := range doc.Paths.PathItems.FromOldest() {
 		for methodLabel, op := range item.GetOperations().FromOldest() {
 			method := strings.ToUpper(methodLabel)
@@ -52,25 +60,23 @@ func extractOperations(doc *v3.Document, opts ExtractOptions, d *diag.Set) []OpD
 			}
 			seenFunc[funcName] = loc
 
+			checkRoute(method, path, loc, d, seenRoute)
+
 			tag := "default"
-			if len(op.Tags) > 0 && op.Tags[0] != "" {
-				tag = op.Tags[0]
+			if len(op.Tags) > 0 && strings.TrimSpace(op.Tags[0]) != "" {
+				tag = strings.TrimSpace(op.Tags[0])
 			}
 
 			ops = append(ops, OpDef{
-				OperationID:   op.OperationId,
-				FuncName:      funcName,
-				Method:        method,
-				OpenAPIPath:   path,
-				HertzPath:     hertzPath(path),
-				Summary:       op.Summary,
-				Description:   op.Description,
-				Tag:           tag,
-				HandlerFile:   FileStem(tag) + ".go",
-				RequestModel:  requestModel(op, loc, d),
-				ResponseModel: primaryResponseModel(op, loc, d),
-				Parameters:    extractParams(op, loc, d),
-				Responses:     extractResponses(op),
+				OperationID:  op.OperationId,
+				FuncName:     funcName,
+				Method:       method,
+				OpenAPIPath:  path,
+				HertzPath:    hertzPath(path),
+				Summary:      op.Summary,
+				HandlerFile:  FileStem(tag) + ".go",
+				RequestModel: requestModel(op, loc, d, known),
+				Parameters:   mergeParams(item, op, loc, d, known),
 			})
 		}
 	}
@@ -90,23 +96,84 @@ func handlerFuncName(op *v3.Operation, method, path string, opts ExtractOptions,
 	return name, true
 }
 
-var pathParamRe = regexp.MustCompile(`\{([^/}]+)\}`)
+var (
+	pathParamRe = regexp.MustCompile(`\{([^/}]+)\}`)
+	// A complete segment "{name}" is the only template Hertz can express.
+	fullPathParamRe = regexp.MustCompile(`^\{[^/}]+\}$`)
+	hertzParamRe    = regexp.MustCompile(`:[^/]+`)
+)
 
 // hertzPath rewrites OpenAPI path templates to Hertz syntax: {id} -> :id.
 func hertzPath(p string) string {
 	return pathParamRe.ReplaceAllString(p, ":$1")
 }
 
-func extractParams(op *v3.Operation, loc string, d *diag.Set) []ParamDef {
-	var out []ParamDef
+// checkRoute rejects two operations that register the same Hertz route. Hertz
+// matches a ":param" segment by position, so "/users/{id}" and "/users/{userId}"
+// are one route and the second registration panics at runtime.
+func checkRoute(method, path, loc string, d *diag.Set, seen map[string]string) {
+	unsupported := false
+	for _, seg := range strings.Split(path, "/") {
+		if strings.Contains(seg, ":") || (strings.ContainsAny(seg, "{}") && !fullPathParamRe.MatchString(seg)) {
+			unsupported = true
+		}
+	}
+	if unsupported {
+		d.Warnf("HERTZ_PATH_UNSUPPORTED", loc, "path has a partial-segment parameter or a literal colon; Hertz cannot route it as written")
+	}
+
+	key := method + " " + hertzParamRe.ReplaceAllString(hertzPath(path), ":")
+	if prev, dup := seen[key]; dup {
+		d.Errorf("DUPLICATE_ROUTE", loc, "routes %s and %s are the same Hertz route; use one path parameter name", prev, loc)
+		return
+	}
+	seen[key] = loc
+}
+
+// mergeParams layers operation parameters over the parameters declared on their
+// PathItem. An operation parameter replaces an inherited one with the same
+// name and location; new pairs follow in declaration order. The PathItem is
+// never mutated, so sibling operations keep their own view.
+func mergeParams(item *v3.PathItem, op *v3.Operation, loc string, d *diag.Set, known map[string]bool) []ParamDef {
+	if item == nil || len(item.Parameters) == 0 {
+		return extractParams(op.Parameters, loc, d, known)
+	}
+	merged := make([]*v3.Parameter, 0, len(item.Parameters)+len(op.Parameters))
+	for _, p := range item.Parameters {
+		if p != nil {
+			merged = append(merged, p)
+		}
+	}
+	inheritedCount := len(merged)
 	for _, p := range op.Parameters {
+		if p == nil {
+			continue
+		}
+		replaced := false
+		for i, inherited := range merged[:inheritedCount] {
+			if inherited.Name == p.Name && inherited.In == p.In {
+				merged[i] = p
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			merged = append(merged, p)
+		}
+	}
+	return extractParams(merged, loc, d, known)
+}
+
+func extractParams(params []*v3.Parameter, loc string, d *diag.Set, known map[string]bool) []ParamDef {
+	var out []ParamDef
+	for _, p := range params {
 		if p == nil {
 			continue
 		}
 		goType := "string"
 		schemaType := ""
 		if p.Schema != nil {
-			goType = goTypeForProxy(p.Schema, loc, d)
+			goType = goTypeForProxy(p.Schema, loc, d, known)
 			if !p.Schema.IsReference() {
 				if s := p.Schema.Schema(); s != nil {
 					schemaType = firstType(s.Type)
@@ -143,7 +210,7 @@ func bindTag(p *v3.Parameter) string {
 
 // requestModel returns the Go model name bound from a JSON request body, or ""
 // when there is no JSON body. Inline (non-$ref) bodies are not modeled here.
-func requestModel(op *v3.Operation, loc string, d *diag.Set) string {
+func requestModel(op *v3.Operation, loc string, d *diag.Set, known map[string]bool) string {
 	if op.RequestBody == nil || op.RequestBody.Content == nil {
 		return ""
 	}
@@ -152,66 +219,19 @@ func requestModel(op *v3.Operation, loc string, d *diag.Set) string {
 		return ""
 	}
 	if mt.Schema.IsReference() {
-		return Exported(refName(mt.Schema.GetReference()))
+		ref := mt.Schema.GetReference()
+		name, ok := schemaRefName(ref, known)
+		if !ok {
+			d.Warnf(codeRequestBodyRef, loc, "request body $ref %q is not a component schema; handler will not bind a typed request", ref)
+			return ""
+		}
+		return Exported(name)
 	}
-	d.Warnf("REQUEST_BODY_INLINE_UNSUPPORTED", loc, "inline request body schema is not supported; handler will not bind a typed request")
+	d.Warnf(codeRequestBodyInline, loc, "inline request body schema is not supported; handler will not bind a typed request")
 	return ""
 }
 
-// primaryResponseModel returns the model named by the lowest 2xx JSON response.
-func primaryResponseModel(op *v3.Operation, _ string, _ *diag.Set) string {
-	if op.Responses == nil || op.Responses.Codes == nil {
-		return ""
-	}
-	var codes []string
-	for code := range op.Responses.Codes.FromOldest() {
-		codes = append(codes, code)
-	}
-	sort.Strings(codes)
-	for _, code := range codes {
-		if len(code) != 3 || code[0] != '2' {
-			continue
-		}
-		resp := op.Responses.Codes.GetOrZero(code)
-		if resp == nil || resp.Content == nil {
-			continue
-		}
-		mt := resp.Content.GetOrZero(jsonMedia)
-		if mt == nil || mt.Schema == nil {
-			continue
-		}
-		if mt.Schema.IsReference() {
-			return Exported(refName(mt.Schema.GetReference()))
-		}
-		return ""
-	}
-	return ""
-}
-
-func extractResponses(op *v3.Operation) []ResponseDef {
-	var out []ResponseDef
-	if op.Responses == nil || op.Responses.Codes == nil {
-		return out
-	}
-	for code, resp := range op.Responses.Codes.FromOldest() {
-		rd := ResponseDef{StatusCode: code}
-		if resp != nil {
-			rd.Description = resp.Description
-			if resp.Content != nil {
-				if mt := resp.Content.GetOrZero(jsonMedia); mt != nil {
-					rd.MediaType = jsonMedia
-					if mt.Schema != nil && mt.Schema.IsReference() {
-						rd.ModelName = Exported(refName(mt.Schema.GetReference()))
-					}
-				}
-			}
-		}
-		out = append(out, rd)
-	}
-	return out
-}
-
-func extractModels(doc *v3.Document, d *diag.Set) []ModelDef {
+func extractModels(doc *v3.Document, d *diag.Set, known map[string]bool) []ModelDef {
 	var out []ModelDef
 	if doc.Components == nil || doc.Components.Schemas == nil {
 		return out
@@ -227,15 +247,12 @@ func extractModels(doc *v3.Document, d *diag.Set) []ModelDef {
 		seen[goName] = name
 		stem := FileStem(goName)
 		if prev, dup := seenStem[stem]; dup {
-			d.Errorf(codeDuplicateModelFile, name, "model %q collides with %q on file stem %q", name, prev, stem)
+			d.Errorf(codeDuplicateModel, name, "model %q collides with %q on file stem %q", name, prev, stem)
 			continue
 		}
 		seenStem[stem] = name
 
-		md := ModelDef{
-			Name:      goName,
-			SourceRef: "#/components/schemas/" + name,
-		}
+		md := ModelDef{Name: goName}
 		sch := sp.Schema()
 		if sch == nil {
 			d.Warnf(codeSchemaBuild, name, "could not resolve schema (%v); generating empty struct", sp.GetBuildError())
@@ -243,13 +260,47 @@ func extractModels(doc *v3.Document, d *diag.Set) []ModelDef {
 			continue
 		}
 		md.Description = sch.Description
-		md.Fields = extractFields(sch, name, d)
+		md.UnderlyingType = componentUnderlyingType(sch, name, d, known)
+		if md.UnderlyingType == "" {
+			md.Fields = extractFields(sch, name, d, known)
+		}
 		out = append(out, md)
 	}
 	return out
 }
 
-func extractFields(sch *base.Schema, modelName string, d *diag.Set) []FieldDef {
+// componentUnderlyingType returns the Go type a component schema defines, or
+// "" when the schema is an object that becomes a struct.
+func componentUnderlyingType(sch *base.Schema, name string, d *diag.Set, known map[string]bool) string {
+	switch {
+	case len(sch.OneOf) > 0 || len(sch.AnyOf) > 0:
+		d.Warnf(codeOneOfUnsupported, name, "oneOf/anyOf component schema is not supported; generating type %s any", Exported(name))
+		return "any"
+	case len(sch.AllOf) > 0:
+		d.Warnf(codeAllOfUnsupported, name, "allOf component schema is not supported; generating type %s any", Exported(name))
+		return "any"
+	}
+	t := firstType(sch.Type)
+	switch t {
+	case "string", "integer", "number", "boolean", "array":
+		return goTypeForSchema(sch, name, d, known)
+	case "object", "":
+		if hasEntries(sch.Properties) || sch.AdditionalProperties == nil {
+			return ""
+		}
+		if sch.AdditionalProperties.IsB() {
+			// additionalProperties: false closes the object, so it stays a struct.
+			if sch.AdditionalProperties.B {
+				return "map[string]any"
+			}
+			return ""
+		}
+		return goTypeForSchema(sch, name, d, known)
+	}
+	return ""
+}
+
+func extractFields(sch *base.Schema, modelName string, d *diag.Set, known map[string]bool) []FieldDef {
 	var fields []FieldDef
 	if sch.Properties == nil {
 		return fields
@@ -270,7 +321,7 @@ func extractFields(sch *base.Schema, modelName string, d *diag.Set) []FieldDef {
 		f := FieldDef{
 			Name:     goName,
 			JSONName: propName,
-			GoType:   goTypeForProxy(propSchema, loc, d),
+			GoType:   goTypeForProxy(propSchema, loc, d, known),
 			Required: required[propName],
 		}
 		if propSchema != nil && !propSchema.IsReference() {

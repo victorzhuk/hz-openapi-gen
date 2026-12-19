@@ -218,14 +218,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 		base = "biz"
 	}
 	owned := []string{path.Join(base, "model")}
+	var stale []string
 	if mode == generator.HandlerModeDelegate {
 		owned = append(owned, path.Join(base, "handler"))
+		if len(spec.Operations) == 0 {
+			stale = append(stale, path.Join(base, "opid", "opid.go"))
+		}
 	}
 	res, err := writer.Write(files, writer.Options{
 		OutDir:         cfg.outDir,
 		DryRun:         cfg.dryRun,
 		Force:          cfg.force,
 		OwnedCoverDirs: owned,
+		StaleFiles:     stale,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "hz-openapi-gen: %v\n", err)

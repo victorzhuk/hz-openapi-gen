@@ -3,10 +3,10 @@
 
 | Command | Purpose |
 |---------|---------|
-| `make test-unit` | Run unit + golden tests, skip the network-dependent compile gate |
+| `make test-unit` | Run unit + golden tests with the race detector, skip the network-dependent compile gate |
 | `make build` | Compile source packages |
 | `make fmt-check` | Fail on unformatted Go source files without rewriting them |
-| `make lint` | Validate `.golangci.yml` and run the curated enterprise lint/static-analysis/security gate |
+| `make lint` | Check formatting (`fmt-check`), validate `.golangci.yml` and run the curated enterprise lint/static-analysis/security gate |
 | `make vulncheck` | Scan reachable source packages for known vulnerabilities |
 | `make test-generated` | Generate real services into temp dirs and run `go mod tidy`, `go build ./...`, and `go vet ./...` |
 | `make golden` | Refresh generator golden snapshots |

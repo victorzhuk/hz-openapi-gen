@@ -29,7 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Delegate mode omits `biz/opid/opid.go` for a spec with zero operations and removes the generated constants file when regeneration drops the last operation. A hand-written file at that path stays, even with `-force`.
 - Generated handlers always bind the delegate import with an explicit alias, so the imported package may declare a different name.
 - A JSON property name with a backtick produces a valid struct tag.
-- The README flag table, the runbook and the developer guide match the CLI, the tests, and the golden workflow.
+- The README flag table, the runbook and the developer guide match the CLI, the tests, and the golden workflow. The README lists the option rules the CLI enforces with exit code `2`: no empty path segments in `-module` and `-delegate-import`, a letter, digit and `. - + ~ _` whitelist for `-package-base` segments, and no Go keywords for `-delegate-package` and `-delegate-func`.
+- `make lint` checks formatting first, and `make test-unit` runs with the race detector and without test caching, so both match the CI jobs they stand for.
+- `TestRunPopulatedDelegateBecomesEmpty` skips its compile step under `-short`, so `-short` needs no Hertz module.
 
 ## [0.5.0] - 2026-12-18
 

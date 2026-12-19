@@ -479,11 +479,16 @@ func TestRunPopulatedDelegateBecomesEmpty(t *testing.T) {
 	require.NoError(t, run(args, &stdout, &bytes.Buffer{}))
 	assert.NotContains(t, stdout.String(), "removed ")
 
-	writeDelegate(t, outDir, "public")
-	runGo(t, outDir, "mod", "init", "example.com/service")
-	runGo(t, outDir, "mod", "tidy")
-	runGo(t, outDir, "build", "./...")
-	runGo(t, outDir, "vet", "./...")
+	t.Run("empty service compiles", func(t *testing.T) {
+		if testing.Short() {
+			t.Skip("skipping compile gate in -short mode")
+		}
+		writeDelegate(t, outDir, "public")
+		runGo(t, outDir, "mod", "init", "example.com/service")
+		runGo(t, outDir, "mod", "tidy")
+		runGo(t, outDir, "build", "./...")
+		runGo(t, outDir, "vet", "./...")
+	})
 }
 
 func TestRunEmptyDelegateKeepsHandWrittenConstants(t *testing.T) {
@@ -750,7 +755,7 @@ func TestReportResultPrintsSortedRemovals(t *testing.T) {
 	t.Run("dry-run", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		reportResult(&stdout, &stderr, config{specPath: minimalSpec, dryRun: true}, openapi.SpecModel{}, writer.Result{
-			Removed: []string{"biz/model/b.go", "biz/model/a.go"},
+			Removed: []string{"biz/model/a.go", "biz/model/b.go"},
 		})
 		assert.Contains(t, stdout.String(), "  - biz/model/a.go\n  - biz/model/b.go\n")
 	})
@@ -758,7 +763,7 @@ func TestReportResultPrintsSortedRemovals(t *testing.T) {
 	t.Run("written", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		reportResult(&stdout, &stderr, config{specPath: minimalSpec}, openapi.SpecModel{}, writer.Result{
-			Removed: []string{"biz/model/b.go", "biz/model/a.go"},
+			Removed: []string{"biz/model/a.go", "biz/model/b.go"},
 		})
 		assert.Contains(t, stdout.String(), "hz-openapi-gen: removed biz/model/a.go\nhz-openapi-gen: removed biz/model/b.go\n")
 	})

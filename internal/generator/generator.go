@@ -20,6 +20,9 @@ const generatorModule = "github.com/victorzhuk/hz-openapi-gen"
 
 var ErrInvalidOption = errors.New("invalid option")
 
+// DefaultPackageBase is the package base used when the option is empty.
+const DefaultPackageBase = "biz"
+
 var reservedHandlerImportNames = map[string]bool{
 	"context": true,
 	"app":     true,
@@ -103,7 +106,7 @@ func ValidateOptions(opts Options) error {
 		return fmt.Errorf("%w: -delegate-func must be an exported Go identifier", ErrInvalidOption)
 	}
 	if opts.Module != "" {
-		base := cmp.Or(opts.PackageBase, "biz")
+		base := cmp.Or(opts.PackageBase, DefaultPackageBase)
 		opidImport := path.Join(opts.Module, base, "opid")
 		if opts.DelegateImport == opidImport {
 			return fmt.Errorf("%w: -delegate-import must differ from generated opid import %q", ErrInvalidOption, opidImport)
@@ -196,7 +199,7 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 		return nil, fmt.Errorf("%w: -module is required", ErrInvalidOption)
 	}
 	opts.HandlerMode = cmp.Or(opts.HandlerMode, HandlerModeStub)
-	base := cmp.Or(opts.PackageBase, "biz")
+	base := cmp.Or(opts.PackageBase, DefaultPackageBase)
 
 	if err := ValidateOperations(spec, opts.HandlerMode); err != nil {
 		return nil, err
@@ -269,7 +272,7 @@ func quoteGenerateArg(arg string) string {
 
 func goGenerateFlags(opts Options, base string) []string {
 	var flags []string
-	if base != "biz" {
+	if base != DefaultPackageBase {
 		flags = append(flags, quoteGenerateArg("-package-base="+base))
 	}
 	if opts.HandlerMode == HandlerModeDelegate {
@@ -286,6 +289,12 @@ func goGenerateFlags(opts Options, base string) []string {
 	return flags
 }
 
+// OpidConstantsPath is the path of the operationId constants file relative to
+// the output directory.
+func OpidConstantsPath(base string) string {
+	return subDir(subDir(base, "opid"), "opid.go")
+}
+
 func renderOpIDConstants(spec openapi.SpecModel, base string) (GeneratedFile, error) {
 	ops := make([]opidConstant, 0, len(spec.Operations))
 	for i := range spec.Operations {
@@ -300,7 +309,7 @@ func renderOpIDConstants(spec openapi.SpecModel, base string) (GeneratedFile, er
 		return GeneratedFile{}, err
 	}
 	return GeneratedFile{
-		Path:    subDir(subDir(base, "opid"), "opid.go"),
+		Path:    OpidConstantsPath(base),
 		Content: content,
 		Kind:    "opid",
 		Mode:    WriteCover,

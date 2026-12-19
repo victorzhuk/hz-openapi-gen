@@ -45,8 +45,8 @@ fmt:
 fmt-check:
 	golangci-lint fmt --diff $(SRC_PKGS)
 
-## lint: verify config and run the linter (source packages only)
-lint:
+## lint: check formatting, verify config and run the linter (source packages only)
+lint: fmt-check
 	golangci-lint config verify
 	golangci-lint run $(SRC_PKGS)
 
@@ -58,9 +58,9 @@ lint-new:
 test:
 	timeout 10m go test -timeout 8m -p 2 -parallel 2 ./...
 
-## test-unit: run unit tests only (-short)
+## test-unit: run unit tests only (-short, race detector)
 test-unit:
-	timeout 10m go test -short -timeout 2m -p 2 -parallel 2 ./...
+	timeout 10m go test -short -race -count=1 -timeout 2m -p 2 -parallel 2 ./...
 
 ## test-race: run all tests under the race detector
 test-race:

@@ -19,6 +19,8 @@ const (
 	codeDuplicateModel    = "DUPLICATE_MODEL_FILE"
 	codeRequestBodyRef    = "REQUEST_BODY_REF_UNSUPPORTED"
 	codeRequestBodyInline = "REQUEST_BODY_INLINE_UNSUPPORTED"
+	codeHertzPath         = "HERTZ_PATH_UNSUPPORTED"
+	codeDuplicateRoute    = "DUPLICATE_ROUTE"
 )
 
 const componentSchemasRef = "#/components/schemas/"

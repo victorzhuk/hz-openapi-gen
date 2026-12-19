@@ -69,14 +69,13 @@ earlier changes in place.
 
 | Type | Purpose |
 |------|---------|
-| `SpecModel` | Top-level container: `Title`, `Version`, `Operations []OpDef`, `Models []ModelDef` |
-| `OpDef` | One HTTP operation: `FuncName`, `Method`, `HertzPath`, `RequestModel`, `ResponseModel`, `Parameters []ParamDef`, `Responses []ResponseDef` |
-| `ModelDef` | one Go struct: `Name`, `Fields []FieldDef`, `Description`, `SourceRef`, `UsesTime() bool` |
+| `SpecModel` | Top-level container: `Operations []OpDef`, `Models []ModelDef` |
+| `OpDef` | One HTTP operation: `OperationID`, `FuncName`, `Method`, `OpenAPIPath`, `HertzPath`, `Summary`, `HandlerFile`, `RequestModel`, `Parameters []ParamDef` |
+| `ModelDef` | One Go type: `Name`, `Fields []FieldDef`, `Description`. `UnderlyingType` is set instead of `Fields` when the schema is a defined type. `UsesTime()` reports a `time.Time` in either. |
 | `FieldDef` | one struct field: `Name` (exported Go), `JSONName`, `GoType`, `Required`, `Description` |
-| `ParamDef` | Path/query/header/cookie parameter: `GoName`, `In`, `GoType`, `BindTag` |
-| `ResponseDef` | Declared response: `StatusCode`, `Description`, `ModelName`, `MediaType` |
+| `ParamDef` | Path/query/header/cookie parameter: `Name`, `GoName`, `In`, `Required`, `SchemaType`, `GoType`, `BindTag` |
 
-Name computation (`openapi.Exported`, `openapi.FileStem`, `openapi.refName`) is deterministic and stateless. The `UsesTime()` method on `ModelDef` avoids an unconditional `"time"` import in model files.
+Name computation (`openapi.Exported`, `openapi.FileStem`, and the unexported `openapi.schemaRefName`, which resolves a schema `$ref` to a component name) is deterministic and stateless. The `UsesTime()` method on `ModelDef` avoids an unconditional `"time"` import in model files.
 
 `openapi.Exported` prefixes `X` when needed to make an identifier exported (for example, `بحث` becomes `Xبحث`). `openapi.FileStem` appends `_gen` to handler and model file stems ending in a `test`, GOOS, or GOARCH segment.
 

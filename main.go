@@ -15,7 +15,6 @@ import (
 	"path"
 	"path/filepath"
 	"runtime/debug"
-	"slices"
 	"strings"
 
 	"github.com/victorzhuk/hz-openapi-gen/internal/diag"
@@ -103,7 +102,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&cfg.specPath, "spec", "", "path to the OpenAPI 3.x YAML/JSON file (required)")
 	fs.StringVar(&cfg.outDir, "out", ".", "output root directory for generated files")
 	fs.StringVar(&cfg.module, "module", "", "Go module path of the target service (required unless -validate-only)")
-	fs.StringVar(&cfg.packageBase, "package-base", "biz", "base package folder for generated code")
+	fs.StringVar(&cfg.packageBase, "package-base", generator.DefaultPackageBase, "base package folder for generated code")
 	fs.BoolVar(&cfg.dryRun, "dry-run", false, "print the generation plan without writing files")
 	fs.BoolVar(&cfg.validateOnly, "validate-only", false, "validate the spec without generating files")
 	fs.BoolVar(&cfg.generateMain, "generate-main", false, "generate a minimal main.go if missing")
@@ -214,13 +213,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("generate files: %w", err)
 	}
 
-	base := cmp.Or(cfg.packageBase, "biz")
+	base := cmp.Or(cfg.packageBase, generator.DefaultPackageBase)
 	owned := []string{path.Join(base, "model")}
 	var stale []string
 	if mode == generator.HandlerModeDelegate {
 		owned = append(owned, path.Join(base, "handler"))
 		if len(spec.Operations) == 0 {
-			stale = append(stale, path.Join(base, "opid", "opid.go"))
+			stale = append(stale, generator.OpidConstantsPath(base))
 		}
 	}
 	res, err := writer.Write(files, writer.Options{
@@ -240,8 +239,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func reportResult(stdout, stderr io.Writer, cfg config, spec openapi.SpecModel, res writer.Result) {
-	slices.Sort(res.Removed)
-
 	fmt.Fprintf(stdout, "hz-openapi-gen: loaded %s\n", cfg.specPath)
 	fmt.Fprintf(stdout, "hz-openapi-gen: extracted %d operations, %d schemas\n", len(spec.Operations), len(spec.Models))
 

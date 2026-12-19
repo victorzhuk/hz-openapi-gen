@@ -118,6 +118,8 @@ Stub-mode merge accepts the complete `DO NOT EDIT` marker in delegate handler he
 
 To regenerate fresh `501` stub bodies, delete or rename the delegate handler files first, then run in stub mode. The generator recreates them as extension-point stubs.
 
+Stub mode never removes `biz/opid/opid.go` or delegate handler files, including when the new spec has zero operations: the run reports no removal and prints no warning. The service still compiles. Delete those files by hand when the service leaves delegate mode for good.
+
 ## Resolve unsafe overwrite errors
 
 Exit code `3` means the generator refused an unsafe file change. The message
@@ -207,9 +209,11 @@ Usage errors (exit code `2`) are reported before any file is written:
 | Option | Requirement |
 |--------|-------------|
 | `-handler-mode` | `stub` or `delegate` |
-| `-delegate-import` | Required in delegate mode. Must differ from the generated `opid` import and contain no whitespace, quotes, or control characters. |
-| `-delegate-package` | Required in delegate mode. Must be a Go identifier other than `_` or a reserved name (`context`, `app`, `consts`, `opid`, `ctx`, `c`). |
-| `-delegate-func` | Required in delegate mode. Must be an exported Go identifier. |
+| `-module` | Required unless `-validate-only`. Must contain no empty path segments, whitespace, quotes, or control characters. |
+| `-package-base` | Defaults to `biz`. Relative folder inside `-out`. Segments must not be empty, `.` or `..`, and may only contain letters, digits, and `. - + ~ _`. |
+| `-delegate-import` | Required in delegate mode. Must differ from the generated `opid` import and contain no empty path segments, whitespace, quotes, or control characters. |
+| `-delegate-package` | Required in delegate mode. Must be a non-keyword Go identifier other than `_` and not a reserved name (`context`, `app`, `consts`, `opid`, `ctx`, `c`). |
+| `-delegate-func` | Required in delegate mode. Must be an exported, non-keyword Go identifier. |
 
 ## Regenerate goldens
 
@@ -226,7 +230,7 @@ Golden snapshots are generated from `testdata/minimal.yaml`. Delegate mode has a
 make test-generated
 ```
 
-This test generates real services from `testdata/minimal.yaml` and `testdata/petstore.yaml` into temp directories, runs `go mod tidy`, `go build ./...`, and `go vet ./...` against each. A `delegate` subtest also generates a delegate-mode service with a tiny local delegate package and the constants file. Requires network access (module downloads).
+This test generates services into temp directories and runs `go mod init`, `go mod tidy`, `go build ./...`, and `go vet ./...` against each. `minimal` and `petstore` use `testdata/minimal.yaml` and `testdata/petstore.yaml`. `delegate` generates a delegate-mode service with a tiny local delegate package and the constants file. `prune stale tag files` regenerates a service after a tag disappears from the spec. `empty stub` and `empty delegate` use a spec with zero operations. `custom base` sets `-package-base`. `delegate package declares another name` imports a delegate package whose declared name differs from its folder. `container time imports` checks `time` imports in map and array model types. Requires network access (module downloads).
 
 Skipped with `-short`. Flaky behavior usually indicates:
 - Missing or outdated `go.sum` entries in the project.

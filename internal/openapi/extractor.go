@@ -119,12 +119,12 @@ func checkRoute(method, path, loc string, d *diag.Set, seen map[string]string) {
 		}
 	}
 	if unsupported {
-		d.Warnf("HERTZ_PATH_UNSUPPORTED", loc, "path has a partial-segment parameter or a literal colon; Hertz cannot route it as written")
+		d.Warnf(codeHertzPath, loc, "path has a partial-segment parameter or a literal colon; Hertz cannot route it as written")
 	}
 
 	key := method + " " + hertzParamRe.ReplaceAllString(hertzPath(path), ":")
 	if prev, dup := seen[key]; dup {
-		d.Errorf("DUPLICATE_ROUTE", loc, "routes %s and %s are the same Hertz route; use one path parameter name", prev, loc)
+		d.Errorf(codeDuplicateRoute, loc, "routes %s and %s are the same Hertz route; use one path parameter name", prev, loc)
 		return
 	}
 	seen[key] = loc

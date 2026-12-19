@@ -44,7 +44,7 @@ example-service/
   biz/
     router/register.go     # GeneratedRegister(h *server.Hertz) with every route
     handler/{tag}.go       # handler stubs (501) by default; delegate bodies in delegate mode
-    model/{schema}.go      # one struct per component schema
+    model/{schema}.go      # one Go type per component schema (a struct, or a defined type for non-object schemas)
     opid/opid.go           # exported operationId constants (delegate mode only)
   main.go                  # optional (-generate-main); created if missing
   generate.go              # optional; carries the go:generate directive
@@ -85,16 +85,16 @@ when already present, regardless of markers.
 | `-spec` | _(required)_ | OpenAPI 3.x YAML/JSON file |
 | `-out` | `.` | output root directory |
 | `-force` | `false` | skip overwrite and merge marker checks, not pruning safeguards |
-| `-module` | _(required for generation)_ | target Go module path, without whitespace, quotes, or control characters |
-| `-package-base` | `biz` | relative folder inside `-out`, without empty, `.` or `..` segments, whitespace, quotes, or control characters |
+| `-module` | _(required for generation)_ | target Go module path, without empty path segments, whitespace, quotes, or control characters |
+| `-package-base` | `biz` | relative folder inside `-out`. Segments must not be empty, `.` or `..`, and may only contain letters, digits, and `. - + ~ _` |
 | `-dry-run` | `false` | print the plan, write nothing |
 | `-validate-only` | `false` | validate the spec without writing files. `-module` may be omitted |
 | `-generate-main` | `false` | write a minimal `main.go` if missing |
 | `-generate-go-generate` | `true` | write `generate.go` with the regen directive |
 | `-handler-mode` | `stub` | handler generation mode: `stub` or `delegate` |
-| `-delegate-import` | _(empty)_ | delegate import path. Required in delegate mode. Must differ from the generated `opid` import and contain no whitespace, quotes, or control characters |
-| `-delegate-package` | _(empty)_ | delegate package name. Required in delegate mode. Must be a Go identifier other than `_` or a reserved name (`context`, `app`, `consts`, `opid`, `ctx`, `c`) |
-| `-delegate-func` | _(empty)_ | exported Go function name. Required in delegate mode |
+| `-delegate-import` | _(empty)_ | delegate import path. Required in delegate mode. Must differ from the generated `opid` import and contain no empty path segments, whitespace, quotes, or control characters |
+| `-delegate-package` | _(empty)_ | delegate package name. Required in delegate mode. Must be a non-keyword Go identifier other than `_` and not a reserved name (`context`, `app`, `consts`, `opid`, `ctx`, `c`) |
+| `-delegate-func` | _(empty)_ | exported, non-keyword Go function name. Required in delegate mode |
 | `-strict` | `true` | reject missing `operationId` values. `false` lets stub mode synthesize names. Delegate mode still requires `operationId`. |
 | `-version` | `false` | print the version and exit |
 
@@ -146,7 +146,7 @@ named like the handler func and valued with the verbatim `operationId`. A spec
 rename changes the constant, so a gateway switching on it fails to compile
 instead of drifting into a silent runtime miss.
 
-A spec with zero operations emits no `biz/opid/opid.go`. Regenerating such a spec removes the generated constants file and stale owned handlers; a hand-written `opid.go` stays, even with `-force`.
+A spec with zero operations emits no `biz/opid/opid.go`. Regenerating such a spec in delegate mode removes the generated constants file and stale owned handlers; a hand-written `opid.go` stays, even with `-force`. Stub mode never removes them: see [Switch back from delegate to stub handlers](docs/runbook.md#switch-back-from-delegate-to-stub-handlers).
 
 Delegate-mode handler files carry the DO-NOT-EDIT marker and are replaced
 wholesale on regeneration. Every selected operation must have a non-empty
@@ -156,10 +156,10 @@ stub↔delegate switches.
 ## Development
 
 ```sh
-make test-unit       # unit + golden tests, skip compile gate
+make test-unit       # unit + golden tests with the race detector, skip compile gate
 make build           # compile source packages
 make fmt-check       # fail on unformatted Go source files
-make lint            # validate config and run lint/static-analysis/security
+make lint            # check formatting, validate config, run lint/static-analysis/security
 make vulncheck       # reachable vulnerability scan
 make test-generated  # full generated-service compile gate
 make golden          # refresh golden snapshots

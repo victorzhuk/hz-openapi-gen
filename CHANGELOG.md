@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-19
 
 ### Added
 
@@ -23,11 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- A tag without alphanumeric characters no longer produces a hidden `.go` handler file; the handler goes to `generated.go`.
+- A tag without alphanumeric characters no longer produces a hidden `.go` handler file; the handler goes to `generated.go`. A whitespace-only tag falls back to `default`.
 - Two operations with the same method and Hertz route (`GET /users/{id}` and `GET /users/{userId}`) fail with `DUPLICATE_ROUTE`, even with `-strict=false`. A partial-segment parameter or a literal colon in a path segment warns with `HERTZ_PATH_UNSUPPORTED`.
 - A spec with zero operations generates `register.go` without the handler import, so the output compiles.
 - Delegate mode omits `biz/opid/opid.go` for a spec with zero operations and removes the generated constants file when regeneration drops the last operation. A hand-written file at that path stays, even with `-force`.
-- Generated handlers always bind the delegate import with an explicit alias, so the imported package may declare a different name.
 - A JSON property name with a backtick produces a valid struct tag.
 - The README flag table, the runbook and the developer guide match the CLI, the tests, and the golden workflow. The README lists the option rules the CLI enforces with exit code `2`: no empty path segments in `-module` and `-delegate-import`, a letter, digit and `. - + ~ _` whitelist for `-package-base` segments, and no Go keywords for `-delegate-package` and `-delegate-func`.
 - `make lint` checks formatting first, and `make test-unit` runs with the race detector and without test caching, so both match the CI jobs they stand for.
@@ -139,7 +138,7 @@ Re-tag of 0.1.2 — the breaking module-path migration promoted to a minor relea
 - Development and CI quality gates for build, short tests, generated-service compilation, linting, and `govulncheck`.
 - Project documentation for architecture, developer workflow, and runbook procedures.
 
-[Unreleased]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.5.0...master
+[0.6.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.0...v0.3.1

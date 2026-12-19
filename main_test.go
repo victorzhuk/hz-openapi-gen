@@ -681,6 +681,85 @@ func TestRunGenerateDirectiveQuotesAndReplays(t *testing.T) {
 	assert.Contains(t, string(regenerated), `"example.com/service/api/opid"`)
 }
 
+func TestRunBindsJSONBodyWithCharsetParameter(t *testing.T) {
+	const spec = `openapi: 3.0.3
+info: {title: Charset API, version: 1.0.0}
+paths:
+  /pets:
+    post:
+      operationId: createPet
+      tags: [pets]
+      requestBody:
+        required: true
+        content:
+          application/json; charset=utf-8:
+            schema:
+              $ref: '#/components/schemas/Pet'
+      responses:
+        '201':
+          description: Created
+components:
+  schemas:
+    Pet:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+`
+	dir := t.TempDir()
+	specPath := writeSpec(t, dir, spec)
+	outDir := filepath.Join(dir, "out")
+	var stderr bytes.Buffer
+	err := run([]string{"-spec=" + specPath, "-out=" + outDir, "-module=example.com/service"}, &bytes.Buffer{}, &stderr)
+	require.NoError(t, err)
+	assert.Empty(t, stderr.String())
+
+	handler, err := os.ReadFile(filepath.Join(outDir, "biz", "handler", "pets.go"))
+	require.NoError(t, err)
+	assert.Contains(t, string(handler), "var req model.Pet")
+}
+
+func TestRunGenerateDirectiveReplaysDollarPath(t *testing.T) {
+	repoRoot, err := os.Getwd()
+	require.NoError(t, err)
+	root := t.TempDir()
+	specPath := filepath.Join(root, "api $v1", "openapi.yaml")
+	specData, err := os.ReadFile(filepath.Join(repoRoot, minimalSpec))
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(specPath), 0o755))
+	require.NoError(t, os.WriteFile(specPath, specData, 0o644))
+
+	t.Chdir(root)
+
+	args := []string{
+		"-spec=api $v1/openapi.yaml",
+		"-out=service",
+		"-module=example.com/service",
+	}
+	require.NoError(t, run(args, &bytes.Buffer{}, &bytes.Buffer{}))
+
+	serviceDir := filepath.Join(root, "service")
+	genPath := filepath.Join(serviceDir, "generate.go")
+	genContent, err := os.ReadFile(genPath)
+	require.NoError(t, err)
+	directive := string(genContent)
+	assert.Contains(t, directive, `"-spec=../api ${DOLLAR}v1/openapi.yaml"`)
+
+	binPath := filepath.Join(root, "hz-openapi-gen")
+	runGo(t, repoRoot, "build", "-o", binPath, ".")
+	replay := strings.Replace(directive, "go run github.com/victorzhuk/hz-openapi-gen", strconv.Quote(binPath), 1)
+	require.NoError(t, os.WriteFile(genPath, []byte(replay), 0o644))
+
+	replayedHandler := filepath.Join(serviceDir, "biz", "handler", "users.go")
+	require.NoError(t, os.Remove(replayedHandler))
+	runGo(t, serviceDir, "generate", "generate.go")
+
+	regenerated, err := os.ReadFile(replayedHandler)
+	require.NoError(t, err)
+	assert.Contains(t, string(regenerated), "func CreateUser(")
+}
+
 func TestRunDryRunWarnsOnDelegateMarkedHandlerWithoutWriting(t *testing.T) {
 	dir := t.TempDir()
 	delegateArgs := []string{

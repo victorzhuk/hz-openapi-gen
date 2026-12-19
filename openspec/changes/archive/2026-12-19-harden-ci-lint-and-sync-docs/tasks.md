@@ -25,7 +25,7 @@ Record:
 - Base revision `a51c0b9` plus the uncommitted working tree of this change.
 - `timeout 5m go test -short -race -count=1 -timeout 2m -p 2 -parallel 2 ./...` on go1.27.5-X:nodwarf5 linux/amd64: exit 0, 6 packages ok, one skip: `TestGeneratedServiceCompiles` skips itself under `-short` by design; it is covered by the separate `make test-generated` gate.
 - Image `golang:1.26` on go1.26.12 (the version declared in `go.mod`), repo mounted read-only, `GOFLAGS="-mod=mod -buildvcs=false"` (the read-only `.git` mount breaks VCS stamping in one test that runs `go build`), same test command with `timeout 10m` around the container: exit 0, 6 packages ok.
-- `timeout 10m make test-generated GOFLAGS="-p=2 -parallel=2 -timeout=8m"`: not run in the implementing session; the owning script runs it after handoff. It is the only acceptance gate still open for this change, which stays open until that command exits 0.
+- `timeout 10m make test-generated GOFLAGS="-p=2 -parallel=2 -timeout=8m"` on go1.27.5-X:nodwarf5 linux/amd64 at revision `6e823ad`: exit 0, build and vet of every generated fixture passed.
 - Container image `golangci/golangci-lint:v2.12.2` on go1.26.12: `golangci-lint config verify` exit 0, `golangci-lint fmt --diff . ./internal/...` exit 0, `golangci-lint run . ./internal/...` 0 issues and no warnings, `go tool govulncheck . ./internal/...` exit 0 (see design decision 4).
 - Disposable copy with one unformatted file: `golangci-lint fmt --diff . ./internal/...` exit 1 with a diff, file left unrewritten.
 - `go mod tidy -diff` exit 0, `go mod verify` printed `all modules verified`.

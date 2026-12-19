@@ -510,6 +510,48 @@ func TestGenerateDirectiveQuotesSpecPathWithSpaces(t *testing.T) {
 		`//go:generate go run github.com/victorzhuk/hz-openapi-gen "-spec=api specs/openapi.yaml" -out=. -module=example.com/service`+"\n")
 }
 
+func TestGenerateDirectiveEscapesDollar(t *testing.T) {
+	spec := openapi.SpecModel{
+		Operations: []openapi.OpDef{{
+			OperationID: "getItem",
+			FuncName:    "GetItem",
+			Method:      "GET",
+			OpenAPIPath: "/items",
+			HertzPath:   "/items",
+			HandlerFile: "items.go",
+		}},
+	}
+
+	tests := []struct {
+		name     string
+		specPath string
+		want     string
+	}{
+		{
+			name:     "dollar in path",
+			specPath: "api$v1/openapi.yaml",
+			want:     "//go:generate go run github.com/victorzhuk/hz-openapi-gen -spec=api${DOLLAR}v1/openapi.yaml -out=. -module=example.com/service\n",
+		},
+		{
+			name:     "dollar with space in path",
+			specPath: "api $v1/openapi.yaml",
+			want:     `//go:generate go run github.com/victorzhuk/hz-openapi-gen "-spec=api ${DOLLAR}v1/openapi.yaml" -out=. -module=example.com/service` + "\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files, err := Generate(spec, Options{
+				Module:             "example.com/service",
+				SpecPath:           tt.specPath,
+				GenerateGoGenerate: true,
+			})
+			require.NoError(t, err)
+			assert.Contains(t, generateFileContent(t, files), tt.want)
+		})
+	}
+}
+
 func generateFileContent(t *testing.T, files []GeneratedFile) string {
 	t.Helper()
 	for _, f := range files {

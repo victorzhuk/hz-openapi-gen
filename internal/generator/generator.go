@@ -265,9 +265,9 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 
 func quoteGenerateArg(arg string) string {
 	if strings.IndexFunc(arg, unicode.IsSpace) >= 0 {
-		return strconv.Quote(arg)
+		arg = strconv.Quote(arg)
 	}
-	return arg
+	return strings.ReplaceAll(arg, "$", "${DOLLAR}")
 }
 
 func goGenerateFlags(opts Options, base string) []string {

@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.1] - 2026-12-19
 
 ### Fixed
 
@@ -147,7 +147,7 @@ Re-tag of 0.1.2 — the breaking module-path migration promoted to a minor relea
 - Development and CI quality gates for build, short tests, generated-service compilation, linting, and `govulncheck`.
 - Project documentation for architecture, developer workflow, and runbook procedures.
 
-[Unreleased]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.6.0...HEAD
+[0.6.1]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/victorzhuk/hz-openapi-gen/compare/v0.3.1...v0.4.0

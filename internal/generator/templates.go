@@ -7,7 +7,7 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/victorzhuk/hz-openapi-gen/internal/hzutil"
+	"github.com/victorzhuk/hz-openapi-gen/internal/gocode"
 	"github.com/victorzhuk/hz-openapi-gen/internal/openapi"
 )
 
@@ -239,7 +239,7 @@ func render(name string, data any) ([]byte, error) {
 	if err := tmpl.ExecuteTemplate(&buf, name, data); err != nil {
 		return nil, fmt.Errorf("render %s: %w", name, err)
 	}
-	formatted, err := hzutil.FormatGo(name+".go", buf.Bytes())
+	formatted, err := gocode.FormatGo(name+".go", buf.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("format %s: %w", name+".go", err)
 	}

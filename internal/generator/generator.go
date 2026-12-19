@@ -2,17 +2,17 @@ package generator
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"go/token"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
-	"github.com/victorzhuk/hz-openapi-gen/internal/hzutil"
 	"github.com/victorzhuk/hz-openapi-gen/internal/openapi"
 )
 
@@ -45,7 +45,7 @@ func validatePackageBase(base string) error {
 	if !filepath.IsLocal(filepath.FromSlash(base)) {
 		return fmt.Errorf("%w: -package-base must be a relative path inside the output tree", ErrInvalidOption)
 	}
-	for _, seg := range strings.Split(base, "/") {
+	for seg := range strings.SplitSeq(base, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return fmt.Errorf("%w: -package-base must not contain empty or traversal segments", ErrInvalidOption)
 		}
@@ -59,12 +59,7 @@ func validatePackageBase(base string) error {
 }
 
 func hasEmptyPathSegment(p string) bool {
-	for _, seg := range strings.Split(p, "/") {
-		if seg == "" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(p, "/"), "")
 }
 
 func ValidateOptions(opts Options) error {
@@ -108,10 +103,7 @@ func ValidateOptions(opts Options) error {
 		return fmt.Errorf("%w: -delegate-func must be an exported Go identifier", ErrInvalidOption)
 	}
 	if opts.Module != "" {
-		base := opts.PackageBase
-		if base == "" {
-			base = "biz"
-		}
+		base := cmp.Or(opts.PackageBase, "biz")
 		opidImport := path.Join(opts.Module, base, "opid")
 		if opts.DelegateImport == opidImport {
 			return fmt.Errorf("%w: -delegate-import must differ from generated opid import %q", ErrInvalidOption, opidImport)
@@ -203,15 +195,8 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 	if opts.Module == "" {
 		return nil, fmt.Errorf("%w: -module is required", ErrInvalidOption)
 	}
-	// a zero mode takes the stub default
-	if opts.HandlerMode == "" {
-		opts.HandlerMode = HandlerModeStub
-	}
-
-	base := opts.PackageBase
-	if base == "" {
-		base = "biz"
-	}
+	opts.HandlerMode = cmp.Or(opts.HandlerMode, HandlerModeStub)
+	base := cmp.Or(opts.PackageBase, "biz")
 
 	if err := ValidateOperations(spec, opts.HandlerMode); err != nil {
 		return nil, err
@@ -247,7 +232,7 @@ func Generate(spec openapi.SpecModel, opts Options) ([]GeneratedFile, error) {
 
 	if opts.GenerateMain {
 		content, err := render("main", mainData{
-			RouterImport: hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "router")),
+			RouterImport: subPackage(opts.Module, subDir(base, "router")),
 		})
 		if err != nil {
 			return nil, err
@@ -315,7 +300,7 @@ func renderOpIDConstants(spec openapi.SpecModel, base string) (GeneratedFile, er
 		return GeneratedFile{}, err
 	}
 	return GeneratedFile{
-		Path:    hzutil.SubDir(hzutil.SubDir(base, "opid"), "opid.go"),
+		Path:    subDir(subDir(base, "opid"), "opid.go"),
 		Content: content,
 		Kind:    "opid",
 		Mode:    WriteCover,
@@ -330,14 +315,14 @@ func renderRouter(spec openapi.SpecModel, opts Options, base string) (GeneratedF
 	}
 	data := routerData{Routes: routes}
 	if len(spec.Operations) > 0 {
-		data.HandlerImport = hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "handler"))
+		data.HandlerImport = subPackage(opts.Module, subDir(base, "handler"))
 	}
 	content, err := render("router", data)
 	if err != nil {
 		return GeneratedFile{}, err
 	}
 	return GeneratedFile{
-		Path:    hzutil.SubDir(hzutil.SubDir(base, "router"), "register.go"),
+		Path:    subDir(subDir(base, "router"), "register.go"),
 		Content: content,
 		Kind:    "router",
 		Mode:    WriteCover,
@@ -354,11 +339,11 @@ func renderHandlers(spec openapi.SpecModel, opts Options, base string) ([]Genera
 		}
 		groups[op.HandlerFile] = append(groups[op.HandlerFile], *op)
 	}
-	sort.Strings(order)
+	slices.Sort(order)
 
-	handlerDir := hzutil.SubDir(base, "handler")
-	opidImport := hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "opid"))
-	modelImport := hzutil.SubPackage(opts.Module, hzutil.SubDir(base, "model"))
+	handlerDir := subDir(base, "handler")
+	opidImport := subPackage(opts.Module, subDir(base, "opid"))
+	modelImport := subPackage(opts.Module, subDir(base, "model"))
 
 	var files []GeneratedFile
 	for _, hf := range order {
@@ -376,7 +361,7 @@ func renderHandlers(spec openapi.SpecModel, opts Options, base string) ([]Genera
 				return nil, err
 			}
 			files = append(files, GeneratedFile{
-				Path:    hzutil.SubDir(handlerDir, hf),
+				Path:    subDir(handlerDir, hf),
 				Content: content,
 				Kind:    "handler",
 				Mode:    WriteCover,
@@ -416,7 +401,7 @@ func renderHandlers(spec openapi.SpecModel, opts Options, base string) ([]Genera
 		}
 
 		files = append(files, GeneratedFile{
-			Path:    hzutil.SubDir(handlerDir, hf),
+			Path:    subDir(handlerDir, hf),
 			Content: content,
 			Kind:    "handler",
 			Mode:    WriteMerge,
@@ -443,7 +428,7 @@ func handlerImports(op openapi.OpDef, modelImport string) []GoImport {
 }
 
 func renderModels(spec openapi.SpecModel, base string) ([]GeneratedFile, error) {
-	modelDir := hzutil.SubDir(base, "model")
+	modelDir := subDir(base, "model")
 	var files []GeneratedFile
 	for _, m := range spec.Models {
 		content, err := render("model", modelData{Model: m, NeedTime: m.UsesTime()})
@@ -451,11 +436,22 @@ func renderModels(spec openapi.SpecModel, base string) ([]GeneratedFile, error) 
 			return nil, err
 		}
 		files = append(files, GeneratedFile{
-			Path:    hzutil.SubDir(modelDir, openapi.FileStem(m.Name)+".go"),
+			Path:    subDir(modelDir, openapi.FileStem(m.Name)+".go"),
 			Content: content,
 			Kind:    "model",
 			Mode:    WriteCover,
 		})
 	}
 	return files, nil
+}
+
+func subPackage(module, dir string) string {
+	if dir == "" {
+		return module
+	}
+	return path.Join(module, filepath.ToSlash(filepath.Clean(dir)))
+}
+
+func subDir(root, subPkg string) string {
+	return filepath.ToSlash(filepath.Join(root, filepath.FromSlash(subPkg)))
 }

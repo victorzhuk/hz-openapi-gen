@@ -39,7 +39,7 @@ Templates are defined as Go string constants in `internal/generator/templates.go
 | `mainTmpl` | `{{define "main"}}` — full main.go | `render("main", …)` |
 | `generateTmpl` | `{{define "generate"}}` — full generate.go | `render("generate", …)` |
 
-**Critical rule:** `renderHandlerFunc` returns a raw Go function snippet — it does **not** call `hzutil.FormatGo`. Do not change `renderHandlerFunc` to format its output. `go/format.Source` requires a complete Go file (with `package` declaration), and formatting a bare function snippet will fail. The function snippet is later appended to a complete handler file, and only the final merged file is formatted by `writer.mergeGoFile`.
+**Critical rule:** `renderHandlerFunc` returns a raw Go function snippet — it does **not** call `gocode.FormatGo`. Do not change `renderHandlerFunc` to format its output. `go/format.Source` requires a complete Go file (with `package` declaration), and formatting a bare function snippet will fail. The function snippet is later appended to a complete handler file, and only the final merged file is formatted by `writer.mergeGoFile`.
 
 The delegate templates do not use `renderHandlerFunc`: `delegateHandlerTmpl` renders a complete file (package, imports, and every handler function for the tag) and goes through `render`, so it is formatted as a whole. `opidConstantsTmpl` renders the complete constants file the same way.
 
@@ -70,13 +70,13 @@ Handler merge is coordinated across three places:
 2. `writer.mergeGoFile` — the merge implementation in `writer.go`.
 3. `writer/writer_test.go` — writer tests covering merge.
 
-`hzutil.ParseGoFile` uses one `go/parser` pass to inspect the existing handler.
+`gocode.ParseGoFile` uses one `go/parser` pass to inspect the existing handler.
 Duplicate detection matches only package-level functions. Receiver methods and
 comments do not count. A parse error aborts the batch. Delegate markers count
 only as exact `// delegated` comments within AST function body spans, regardless
 of braces in strings or comments.
 
-`(*hzutil.GoFile).AddImport` updates the same parsed file. The merge assumes
+`(*gocode.GoFile).AddImport` updates the same parsed file. The merge assumes
 that a plain import binds the last segment of its path. It does not read the
 declared package name of the imported package. An aliased import binds its
 explicit name. The merge reuses an existing path with the requested binding. A

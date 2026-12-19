@@ -615,6 +615,33 @@ paths:
 	assert.Empty(t, sm.Operations[0].RequestModel)
 }
 
+// Risk not covered elsewhere: a non-object inline body must warn once at the
+// operation location as a warning, not an error, and bind no request model.
+func TestExtractInlineRequestBodyWarnsAtOperation(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /items:
+    post:
+      operationId: createItems
+      requestBody:
+        content:
+          application/json:
+            schema: {type: array, items: {type: string}}
+      responses: {'200': {description: ok}}
+`
+	sm, d := extract(t, spec, true)
+	require.False(t, d.HasErrors())
+	warnings := d.Warnings()
+	require.Len(t, warnings, 1)
+	assert.Equal(t, codeRequestBodyInline, warnings[0].Code)
+	assert.Equal(t, "POST /items", warnings[0].Location)
+	assert.Empty(t, d.Errors())
+	require.Len(t, sm.Operations, 1)
+	assert.Empty(t, sm.Operations[0].RequestModel)
+}
+
 func TestLoadRejectsUnresolvedReference(t *testing.T) {
 	_, err := Load([]byte(`openapi: 3.0.3
 info: {title: t, version: 1.0.0}
@@ -626,4 +653,142 @@ paths:
           $ref: '#/components/responses/Missing'
 `))
 	require.Error(t, err, "a reference the loader cannot resolve fails before extraction")
+}
+
+// Risk not covered elsewhere: the loader must fail on its own for documents
+// that are not OpenAPI 3.x or not YAML at all, before any diagnostic report.
+func TestLoadRejectsNonOpenAPI3Documents(t *testing.T) {
+	cases := map[string]struct {
+		spec    string
+		wantErr string
+	}{
+		"swagger 2.0": {
+			spec:    "swagger: \"2.0\"\ninfo: {title: t, version: \"1.0\"}\npaths: {}\n",
+			wantErr: "build openapi 3.x model",
+		},
+		"malformed yaml": {
+			spec:    "openapi: [unclosed",
+			wantErr: "parse openapi document",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load([]byte(tc.spec))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+// Risk not covered elsewhere: schema diagnostics raised inside a component
+// property must fire with the property location and fall back to the
+// documented Go type, while the same body as a component type must follow the
+// component rules: an inline object there becomes a struct without a warning.
+func TestExtractSchemaDiagnostics(t *testing.T) {
+	cases := map[string]struct {
+		body          string
+		code          string
+		goType        string
+		componentType string
+	}{
+		"inline oneOf":      {"oneOf: [{type: string}, {type: integer}]", codeOneOfUnsupported, "any", "any"},
+		"inline allOf":      {"allOf: [{type: object, properties: {a: {type: string}}}]", codeAllOfUnsupported, "any", "any"},
+		"inline object":     {"{type: object, properties: {city: {type: string}}}", codeInlineObject, "map[string]any", ""},
+		"nullable 3.1 type": {"type: [string, 'null']", "", "string", "string"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := `
+openapi: 3.1.0
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    M:
+      type: object
+      properties:
+        p:
+          ` + tc.body + `
+    Nick:
+      ` + tc.body + `
+`
+			sm, d := extract(t, spec, true)
+			require.False(t, d.HasErrors())
+			codes := extractCodes(d)
+			if tc.code == "" {
+				assert.Empty(t, codes, "a nullable type list needs no diagnostic")
+			} else {
+				componentWarnings := 0
+				if tc.componentType == "any" {
+					componentWarnings = 1
+					assert.Equal(t, "Nick", d.Warnings()[1].Location)
+				}
+				assert.Equal(t, 1+componentWarnings, codes[tc.code], "codes %v", codes)
+				assert.Len(t, codes, 1, "no other diagnostic")
+				assert.Equal(t, "M.p", d.Warnings()[0].Location)
+			}
+			require.Len(t, sm.Models, 2)
+			m, nick := sm.Models[0], sm.Models[1]
+			require.Len(t, m.Fields, 1)
+			assert.Equal(t, tc.goType, m.Fields[0].GoType)
+			assert.Equal(t, tc.componentType, nick.UnderlyingType)
+			if tc.componentType != "" {
+				assert.Empty(t, nick.Fields)
+			} else {
+				require.Len(t, nick.Fields, 1)
+				assert.Equal(t, "City", nick.Fields[0].Name)
+				assert.Equal(t, "string", nick.Fields[0].GoType)
+			}
+		})
+	}
+
+	t.Run("duplicate model name", func(t *testing.T) {
+		spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    user:
+      type: object
+      properties:
+        x: {type: string}
+    User:
+      type: object
+      properties:
+        y: {type: string}
+`
+		sm, d := extract(t, spec, true)
+		errs := d.Errors()
+		require.Len(t, errs, 1)
+		assert.Equal(t, "DUPLICATE_MODEL_NAME", errs[0].Code)
+		assert.Equal(t, "User", errs[0].Location)
+		assert.Contains(t, errs[0].Message, `collides with schema "user"`)
+		assert.Empty(t, d.Warnings())
+		require.Len(t, sm.Models, 1)
+		assert.Equal(t, "User", sm.Models[0].Name)
+	})
+}
+
+// Risk not covered elsewhere: a method outside the fixed verb table must keep
+// its upper-case name and its operationId-derived handler function.
+func TestExtractCustomMethodKeepsOperation(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: 1.0.0}
+paths:
+  /audit/{id}:
+    trace:
+      operationId: traceAudit
+      tags: [audit]
+      responses: {'200': {description: ok}}
+`
+	sm, d := extract(t, spec, true)
+	require.False(t, d.HasErrors())
+	require.Len(t, sm.Operations, 1)
+	op := sm.Operations[0]
+	assert.Equal(t, "TRACE", op.Method)
+	assert.Equal(t, "TraceAudit", op.FuncName)
+	assert.Equal(t, "/audit/:id", op.HertzPath)
+	assert.Equal(t, "audit.go", op.HandlerFile)
 }

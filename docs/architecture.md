@@ -54,7 +54,7 @@ The CLI and `generator.Generate` share option checks through `generator.Validate
 
 In delegate mode, handlers render from the `delegateHandler` template and write as `WriteCover` with `DoNotEditMarker` (fully owned, replaced on regen). In the default stub mode they render from `handler`/`handlerFunc` and write as `WriteMerge` with `GeneratedMarker` (extension points).
 
-Templates are defined as named Go constants in `templates.go` and rendered with `text/template` from typed structs with `missingkey=error`, so an unknown field fails the render. A spec with zero operations renders `register.go` without the handler import. Complete files go through `render`, which applies `hzutil.FormatGo` (`go/format.Source`) with a hard failure on invalid Go. Standalone handler functions go through `renderHandlerFunc`, which returns raw function snippets — these are never formatted as standalone Go files because `go/format.Source` requires a complete file.
+Templates are defined as named Go constants in `templates.go` and rendered with `text/template` from typed structs with `missingkey=error`, so an unknown field fails the render. A spec with zero operations renders `register.go` without the handler import. Complete files go through `render`, which applies `gocode.FormatGo` (`go/format.Source`) with a hard failure on invalid Go. Standalone handler functions go through `renderHandlerFunc`, which returns raw function snippets — these are never formatted as standalone Go files because `go/format.Source` requires a complete file.
 
 ### 4. Write (`internal/writer`)
 
@@ -115,7 +115,7 @@ aborts the batch. `writer.mergeGoFile` then uses that parsed file:
    binding. Abort the batch if the name binds a different path or the required
    path has an incompatible alias.
 3. Append the function snippet at the end of the file with a blank-line separator.
-4. Format the entire merged file with `hzutil.FormatGo` (`go/format.Source`). Any failure here aborts the entire write.
+4. Format the entire merged file with `gocode.FormatGo` (`go/format.Source`). Any failure here aborts the entire write.
 
 **Delegate→stub diagnostic.** The writer detects exact `// delegated` comments
 within AST function body spans. Braces in strings or comments do not affect
@@ -144,8 +144,8 @@ Safe mode switches: `WriteCover` accepts either `DoNotEditMarker` or `GeneratedM
 |---------|------|
 | `main.go` | CLI entry point: flag parsing, orchestration, exit codes, result reporting |
 | `internal/openapi` | OpenAPI loading (`libopenapi`), extraction to `SpecModel`, Go name computation, schema-to-Go-type mapping |
-| `internal/generator` | Option validation, template definitions, `Generate` orchestration, file plan construction, `GoMergePlan`, handler-mode selection |
-| `internal/hzutil` | Go formatting (`go/format.Source`), AST inspection and import insertion, path construction (`SubPackage`, `SubDir`) |
+| `internal/generator` | Option validation, template definitions, `Generate` orchestration, file plan construction, generated package path construction, `GoMergePlan`, handler-mode selection |
+| `internal/gocode` | Go formatting (`go/format.Source`), AST inspection and import insertion |
 | `internal/writer` | Preflight, write-mode dispatch, marker checks, handler merge, per-file atomic writes, stale-file pruning |
 | `internal/diag` | Diagnostic collection and deterministic reporting |
 | `testdata/` | Spec fixtures (`minimal.yaml`, `petstore.yaml`) and golden snapshots (`golden/`, `golden-delegate/`) |

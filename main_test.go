@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -713,6 +712,40 @@ func TestRunDryRunWarnsOnDelegateMarkedHandlerWithoutWriting(t *testing.T) {
 	assert.Equal(t, before, after)
 }
 
+// Risk not covered elsewhere: a dry run that prints a partial or unsorted
+// plan, or that creates the output tree, looks like a correct preview.
+func TestRunDryRunPrintsSortedPlanAndWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	spec := writeSpec(t, dir, pruneSpecWithAlphaBeta)
+	outDir := filepath.Join(dir, "out")
+	args := delegateArgs(spec, outDir, "example.com/service")
+	args = append(args, "-generate-main", "-dry-run")
+
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, run(args, &stdout, &stderr))
+	assert.Empty(t, stderr.String())
+
+	want := fmt.Sprintf(`hz-openapi-gen: loaded %s
+hz-openapi-gen: extracted 2 operations, 2 schemas
+hz-openapi-gen: dry-run (no files written)
+planned files:
+  + biz/handler/alpha.go
+  + biz/handler/beta.go
+  + biz/model/alpha.go
+  + biz/model/beta.go
+  + biz/opid/opid.go
+  + biz/router/register.go
+  + generate.go
+  + main.go
+`, spec)
+	assert.Equal(t, want, stdout.String())
+	assertNoDir(t, outDir)
+
+	stdout.Reset()
+	require.NoError(t, run(args, &stdout, &bytes.Buffer{}))
+	assert.Equal(t, want, stdout.String(), "a repeated dry run must report the same plan")
+}
+
 func TestReportResultPrintsSortedRemovals(t *testing.T) {
 	t.Run("dry-run", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
@@ -916,7 +949,7 @@ func Serve(ctx context.Context, c *app.RequestContext, operationID string) {}
 
 func runGo(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.CommandContext(context.Background(), "go", args...)
+	cmd := exec.CommandContext(t.Context(), "go", args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "go %v failed:\n%s", args, out)

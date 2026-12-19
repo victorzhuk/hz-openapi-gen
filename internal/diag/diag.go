@@ -3,9 +3,10 @@
 package diag
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 )
 
 type Level string
@@ -51,25 +52,27 @@ func (s *Set) byLevel(level Level) []Diagnostic {
 
 func (s *Set) Errors() []Diagnostic   { return s.byLevel(LevelError) }
 func (s *Set) Warnings() []Diagnostic { return s.byLevel(LevelWarning) }
-func (s *Set) HasErrors() bool        { return len(s.Errors()) > 0 }
+func (s *Set) HasErrors() bool {
+	return slices.ContainsFunc(s.items, func(d Diagnostic) bool { return d.Level == LevelError })
+}
 
 // Report writes every diagnostic to w, errors before warnings, each group
 // sorted by location, then code, then message so output never depends on map
 // iteration order.
 func (s *Set) Report(w io.Writer) {
 	report := append([]Diagnostic(nil), s.items...)
-	sort.SliceStable(report, func(i, j int) bool {
-		a, b := report[i], report[j]
+	slices.SortStableFunc(report, func(a, b Diagnostic) int {
 		if a.Level != b.Level {
-			return a.Level == LevelError
+			if a.Level == LevelError {
+				return -1
+			}
+			return 1
 		}
-		if a.Location != b.Location {
-			return a.Location < b.Location
-		}
-		if a.Code != b.Code {
-			return a.Code < b.Code
-		}
-		return a.Message < b.Message
+		return cmp.Or(
+			cmp.Compare(a.Location, b.Location),
+			cmp.Compare(a.Code, b.Code),
+			cmp.Compare(a.Message, b.Message),
+		)
 	})
 	for _, d := range report {
 		line := fmt.Sprintf("%s %s", d.Level, d.Code)

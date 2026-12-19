@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime/debug"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/victorzhuk/hz-openapi-gen/internal/diag"
@@ -213,10 +214,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("generate files: %w", err)
 	}
 
-	base := cfg.packageBase
-	if base == "" {
-		base = "biz"
-	}
+	base := cmp.Or(cfg.packageBase, "biz")
 	owned := []string{path.Join(base, "model")}
 	var stale []string
 	if mode == generator.HandlerModeDelegate {
@@ -242,7 +240,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func reportResult(stdout, stderr io.Writer, cfg config, spec openapi.SpecModel, res writer.Result) {
-	sort.Strings(res.Removed)
+	slices.Sort(res.Removed)
 
 	fmt.Fprintf(stdout, "hz-openapi-gen: loaded %s\n", cfg.specPath)
 	fmt.Fprintf(stdout, "hz-openapi-gen: extracted %d operations, %d schemas\n", len(spec.Operations), len(spec.Models))

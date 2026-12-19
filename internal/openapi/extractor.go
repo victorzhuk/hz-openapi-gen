@@ -113,7 +113,7 @@ func hertzPath(p string) string {
 // are one route and the second registration panics at runtime.
 func checkRoute(method, path, loc string, d *diag.Set, seen map[string]string) {
 	unsupported := false
-	for _, seg := range strings.Split(path, "/") {
+	for seg := range strings.SplitSeq(path, "/") {
 		if strings.Contains(seg, ":") || (strings.ContainsAny(seg, "{}") && !fullPathParamRe.MatchString(seg)) {
 			unsupported = true
 		}

@@ -1,4 +1,4 @@
-package hzutil
+package gocode
 
 import (
 	"testing"

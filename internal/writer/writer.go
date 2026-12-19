@@ -2,6 +2,7 @@ package writer
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -13,12 +14,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/victorzhuk/hz-openapi-gen/internal/generator"
-	"github.com/victorzhuk/hz-openapi-gen/internal/hzutil"
+	"github.com/victorzhuk/hz-openapi-gen/internal/gocode"
 )
 
 var ErrUnsafeOverwrite = errors.New("unsafe overwrite prevented")
@@ -185,7 +186,7 @@ func Write(files []generator.GeneratedFile, opts Options) (res Result, retErr er
 			if !opts.Force && !hasMarker(existing, generator.GeneratedMarker) {
 				return res, fmt.Errorf("%w: %s does not contain %q", ErrUnsafeOverwrite, pf.rel, generator.GeneratedMarker)
 			}
-			parsed, parseErr := hzutil.ParseGoFile(existing, generator.DelegateMarker)
+			parsed, parseErr := gocode.ParseGoFile(existing, generator.DelegateMarker)
 			if parseErr != nil {
 				return res, fmt.Errorf("parse %s: %w", pf.rel, parseErr)
 			}
@@ -216,7 +217,7 @@ func Write(files []generator.GeneratedFile, opts Options) (res Result, retErr er
 		return res, err
 	}
 	removals = append(removals, stale...)
-	sort.Slice(removals, func(i, j int) bool { return removals[i].rel < removals[j].rel })
+	slices.SortFunc(removals, func(a, b removal) int { return cmp.Compare(a.rel, b.rel) })
 	if len(staleModels) > 0 {
 		if err := checkPreservedStubs(root, handlerDirs, plannedModes, staleModels); err != nil {
 			return res, err
@@ -239,12 +240,12 @@ func Write(files []generator.GeneratedFile, opts Options) (res Result, retErr er
 	for _, r := range removals {
 		res.Removed = append(res.Removed, r.rel)
 	}
-	sort.Strings(res.Added)
-	sort.Strings(res.Changed)
-	sort.Strings(res.Unchanged)
-	sort.Strings(res.Skipped)
-	sort.Strings(res.Removed)
-	sort.Strings(res.Warnings)
+	slices.Sort(res.Added)
+	slices.Sort(res.Changed)
+	slices.Sort(res.Unchanged)
+	slices.Sort(res.Skipped)
+	slices.Sort(res.Removed)
+	slices.Sort(res.Warnings)
 	return res, nil
 }
 
@@ -360,7 +361,7 @@ func hasMarker(content []byte, marker string) bool {
 	}
 }
 
-func mergeGoFile(g *hzutil.GoFile, plan *generator.GoMergePlan) (result []byte, changed bool, err error) {
+func mergeGoFile(g *gocode.GoFile, plan *generator.GoMergePlan) (result []byte, changed bool, err error) {
 	if plan == nil {
 		return nil, false, errors.New("merge plan is nil")
 	}
@@ -399,7 +400,7 @@ func mergeGoFile(g *hzutil.GoFile, plan *generator.GoMergePlan) (result []byte, 
 		}
 	}
 
-	formatted, err := hzutil.FormatGo("handler.go", merged)
+	formatted, err := gocode.FormatGo("handler.go", merged)
 	if err != nil {
 		return nil, false, fmt.Errorf("format merged handler: %w", err)
 	}
@@ -408,7 +409,7 @@ func mergeGoFile(g *hzutil.GoFile, plan *generator.GoMergePlan) (result []byte, 
 
 func rejectSymlinkComponents(root *os.Root, relOS string) error {
 	var current string
-	for _, part := range strings.Split(relOS, string(filepath.Separator)) {
+	for part := range strings.SplitSeq(relOS, string(filepath.Separator)) {
 		if part == "" || part == "." {
 			continue
 		}
@@ -523,7 +524,7 @@ func planRemovals(root *os.Root, owned []ownedDir, handlerDirs map[string]struct
 			}
 		}
 	}
-	sort.Slice(removals, func(i, j int) bool { return removals[i].rel < removals[j].rel })
+	slices.SortFunc(removals, func(a, b removal) int { return cmp.Compare(a.rel, b.rel) })
 	return removals, staleModels, nil
 }
 
@@ -587,7 +588,7 @@ func checkPreservedStubs(root *os.Root, handlerDirs map[string]struct{}, planned
 	for dir := range handlerDirs {
 		dirs = append(dirs, dir)
 	}
-	sort.Strings(dirs)
+	slices.Sort(dirs)
 	for _, dir := range dirs {
 		relOS := filepath.FromSlash(dir)
 		dirFile, err := root.Open(relOS)

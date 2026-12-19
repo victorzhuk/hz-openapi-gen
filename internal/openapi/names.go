@@ -44,7 +44,7 @@ const (
 
 var reservedFileSuffixes = func() map[string]bool {
 	m := map[string]bool{"test": true}
-	for _, s := range strings.Fields(goosList + " " + goarchList) {
+	for s := range strings.FieldsSeq(goosList + " " + goarchList) {
 		m[s] = true
 	}
 	return m

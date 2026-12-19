@@ -112,7 +112,7 @@ invalid options) · `3` unsafe overwrite or removal refused.
 - **map**: OpenAPI schema → Go type (`{id}` path params → `:id`; `operationId`
   → exported handler name with initialisms preserved, e.g. `getUserById` →
   `GetUserByID`).
-- **render** (`internal/generator`): `text/template`, then `hzutil.FormatGo` with a
+- **render** (`internal/generator`): `text/template`, then `gocode.FormatGo` with a
   hard failure on invalid Go.
 - **write** (`internal/writer`): preflight checks the plan before any generated
   file changes. Writes stay inside `-out` and replace each file atomically.

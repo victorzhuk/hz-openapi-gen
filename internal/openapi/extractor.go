@@ -1,11 +1,13 @@
 package openapi
 
 import (
+	"mime"
 	"regexp"
 	"strings"
 
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
+	"github.com/pb33f/libopenapi/orderedmap"
 
 	"github.com/victorzhuk/hz-openapi-gen/internal/diag"
 )
@@ -208,14 +210,40 @@ func bindTag(p *v3.Parameter) string {
 	}
 }
 
+// jsonMediaType returns the exact JSON media type entry, or the first
+// application/*+json entry when the exact type is absent. Keys match after
+// normalization, so parameters and case do not matter.
+func jsonMediaType(content *orderedmap.Map[string, *v3.MediaType]) *v3.MediaType {
+	var plusJSON *v3.MediaType
+	for key, mt := range content.FromOldest() {
+		typ, _, err := mime.ParseMediaType(key)
+		if err != nil {
+			continue
+		}
+		if typ == jsonMedia {
+			return mt
+		}
+		if plusJSON == nil && strings.HasPrefix(typ, "application/") && strings.HasSuffix(typ, "+json") {
+			plusJSON = mt
+		}
+	}
+	return plusJSON
+}
+
 // requestModel returns the Go model name bound from a JSON request body, or ""
 // when there is no JSON body. Inline (non-$ref) bodies are not modeled here.
 func requestModel(op *v3.Operation, loc string, d *diag.Set, known map[string]bool) string {
 	if op.RequestBody == nil || op.RequestBody.Content == nil {
 		return ""
 	}
-	mt := op.RequestBody.Content.GetOrZero(jsonMedia)
-	if mt == nil || mt.Schema == nil {
+	mt := jsonMediaType(op.RequestBody.Content)
+	if mt == nil {
+		if hasEntries(op.RequestBody.Content) {
+			d.Warnf(codeRequestBodyMediaType, loc, "request body has no application/json media type; handler will not bind a typed request")
+		}
+		return ""
+	}
+	if mt.Schema == nil {
 		return ""
 	}
 	if mt.Schema.IsReference() {

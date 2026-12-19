@@ -10,17 +10,18 @@ import (
 )
 
 const (
-	codeOneOfUnsupported  = "SCHEMA_ONE_OF_UNSUPPORTED"
-	codeAllOfUnsupported  = "SCHEMA_ALLOF_UNSUPPORTED"
-	codeInlineObject      = "SCHEMA_INLINE_OBJECT_UNSUPPORTED"
-	codeSchemaBuild       = "SCHEMA_BUILD_ERROR"
-	codeSchemaRef         = "SCHEMA_REF_UNSUPPORTED"
-	codeDuplicateField    = "DUPLICATE_FIELD_NAME"
-	codeDuplicateModel    = "DUPLICATE_MODEL_FILE"
-	codeRequestBodyRef    = "REQUEST_BODY_REF_UNSUPPORTED"
-	codeRequestBodyInline = "REQUEST_BODY_INLINE_UNSUPPORTED"
-	codeHertzPath         = "HERTZ_PATH_UNSUPPORTED"
-	codeDuplicateRoute    = "DUPLICATE_ROUTE"
+	codeOneOfUnsupported     = "SCHEMA_ONE_OF_UNSUPPORTED"
+	codeAllOfUnsupported     = "SCHEMA_ALLOF_UNSUPPORTED"
+	codeInlineObject         = "SCHEMA_INLINE_OBJECT_UNSUPPORTED"
+	codeSchemaBuild          = "SCHEMA_BUILD_ERROR"
+	codeSchemaRef            = "SCHEMA_REF_UNSUPPORTED"
+	codeDuplicateField       = "DUPLICATE_FIELD_NAME"
+	codeDuplicateModel       = "DUPLICATE_MODEL_FILE"
+	codeRequestBodyRef       = "REQUEST_BODY_REF_UNSUPPORTED"
+	codeRequestBodyInline    = "REQUEST_BODY_INLINE_UNSUPPORTED"
+	codeRequestBodyMediaType = "REQUEST_BODY_MEDIA_TYPE_UNSUPPORTED"
+	codeHertzPath            = "HERTZ_PATH_UNSUPPORTED"
+	codeDuplicateRoute       = "DUPLICATE_ROUTE"
 )
 
 const componentSchemasRef = "#/components/schemas/"

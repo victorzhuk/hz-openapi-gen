@@ -642,6 +642,74 @@ paths:
 	assert.Empty(t, sm.Operations[0].RequestModel)
 }
 
+func TestRequestBodyMatchesNormalizedJSONMediaType(t *testing.T) {
+	type mediaEntry struct {
+		mediaType string
+		ref       string
+	}
+	content := func(entries ...mediaEntry) *orderedmap.Map[string, *v3.MediaType] {
+		m := orderedmap.New[string, *v3.MediaType]()
+		for _, e := range entries {
+			m.Set(e.mediaType, &v3.MediaType{Schema: refProxy(e.ref)})
+		}
+		return m
+	}
+	cases := map[string]struct {
+		entries     []mediaEntry
+		wantModel   string
+		wantWarning string
+	}{
+		"charset parameter": {
+			entries:   []mediaEntry{{"application/json; charset=utf-8", "#/components/schemas/Pet"}},
+			wantModel: "Pet",
+		},
+		"uppercase media type": {
+			entries:   []mediaEntry{{"APPLICATION/JSON", "#/components/schemas/Pet"}},
+			wantModel: "Pet",
+		},
+		"vendor plus json": {
+			entries:   []mediaEntry{{"application/vnd.acme+json", "#/components/schemas/Pet"}},
+			wantModel: "Pet",
+		},
+		"exact json preferred over vendor plus json": {
+			entries: []mediaEntry{
+				{"application/vnd.acme+json", "#/components/schemas/Other"},
+				{"application/json", "#/components/schemas/Pet"},
+			},
+			wantModel: "Pet",
+		},
+		"non-json only": {
+			entries:     []mediaEntry{{"text/plain", "#/components/schemas/Pet"}},
+			wantWarning: codeRequestBodyMediaType,
+		},
+		"malformed parameter": {
+			entries:     []mediaEntry{{"application/json; charset=", "#/components/schemas/Pet"}},
+			wantWarning: codeRequestBodyMediaType,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			doc, op, _ := refDocument()
+			doc.Components.Schemas.Set("Pet", base.CreateSchemaProxy(&base.Schema{Type: []string{"object"}}))
+			doc.Components.Schemas.Set("Other", base.CreateSchemaProxy(&base.Schema{Type: []string{"object"}}))
+			op.RequestBody = &v3.RequestBody{Content: content(tc.entries...)}
+
+			var d diag.Set
+			sm := Extract(doc, ExtractOptions{Strict: true}, &d)
+			require.False(t, d.HasErrors())
+			require.Len(t, sm.Operations, 1)
+			assert.Equal(t, tc.wantModel, sm.Operations[0].RequestModel)
+			if tc.wantWarning != "" {
+				codes := extractCodes(&d)
+				assert.Equal(t, 1, codes[tc.wantWarning], "codes %v", codes)
+				assert.Len(t, d.Warnings(), 1)
+			} else {
+				assert.Empty(t, d.Warnings())
+			}
+		})
+	}
+}
+
 func TestLoadRejectsUnresolvedReference(t *testing.T) {
 	_, err := Load([]byte(`openapi: 3.0.3
 info: {title: t, version: 1.0.0}

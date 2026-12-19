@@ -70,9 +70,9 @@ test-race:
 test-generated:
 	timeout 10m go test . -run TestGeneratedServiceCompiles -count=1 -timeout 8m -p 2 -parallel 2
 
-## verify-mod: tidy modules and verify they are clean
+## verify-mod: fail when go.mod or go.sum are not tidy, then verify module checksums
 verify-mod:
-	go mod tidy
+	go mod tidy -diff
 	go mod verify
 
 ## vulncheck: scan for known vulnerabilities (source packages only)

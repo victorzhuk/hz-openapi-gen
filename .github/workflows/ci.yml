@@ -30,6 +30,7 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - run: go mod download
+      - run: go mod tidy -diff
       - run: go build . ./internal/...
 
   test-short:

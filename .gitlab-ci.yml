@@ -26,6 +26,7 @@ build:
   extends: .go-cache
   script:
     - go mod download
+    - go mod tidy -diff
     - go build . ./internal/...
 
 test-short:

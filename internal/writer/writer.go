@@ -178,9 +178,61 @@ func Write(files []generator.GeneratedFile, opts Options) (res Result, retErr er
 			writes = append(writes, plannedWrite{rel: pf.rel, relOS: pf.relOS, content: f.Content})
 
 		case generator.WriteMerge:
+			plan := f.Merge
+			dropped := false
+			if root != nil {
+				names := make([]string, 0, len(f.Merge.Functions))
+				for _, fn := range f.Merge.Functions {
+					names = append(names, fn.Name)
+				}
+				found, inspectErr := declaredElsewhere(root, path.Dir(pf.rel), pf.rel, names, func(msg string) {
+					res.Warnings = append(res.Warnings, msg)
+				})
+				if inspectErr != nil {
+					return res, fmt.Errorf("inspect handler package for %s: %w", pf.rel, inspectErr)
+				}
+				if len(found) > 0 {
+					dropped = true
+					kept := make([]generator.GoFunction, 0, len(f.Merge.Functions))
+					for _, fn := range f.Merge.Functions {
+						sibling, ok := found[fn.Name]
+						if !ok {
+							kept = append(kept, fn)
+							continue
+						}
+						res.Warnings = append(res.Warnings, fmt.Sprintf("handler %s: function %s is already declared in %s and was not generated again", pf.rel, fn.Name, sibling))
+					}
+					filtered := *f.Merge
+					filtered.Functions = kept
+					plan = &filtered
+				}
+			}
 			if !exists {
+				if !dropped {
+					res.Added = append(res.Added, pf.rel)
+					writes = append(writes, plannedWrite{rel: pf.rel, relOS: pf.relOS, content: f.Content})
+					continue
+				}
+				if len(plan.Functions) == 0 {
+					continue
+				}
+				skeleton, skelErr := mergeSkeleton(f.Content)
+				if skelErr != nil {
+					return res, fmt.Errorf("prepare merge %s: %w", pf.rel, skelErr)
+				}
+				parsed, parseErr := gocode.ParseGoFile(skeleton, generator.DelegateMarker)
+				if parseErr != nil {
+					return res, fmt.Errorf("parse %s: %w", pf.rel, parseErr)
+				}
+				merged, changed, mergeErr := mergeGoFile(parsed, plan)
+				if mergeErr != nil {
+					return res, fmt.Errorf("merge %s: %w", pf.rel, mergeErr)
+				}
+				if !changed {
+					continue
+				}
 				res.Added = append(res.Added, pf.rel)
-				writes = append(writes, plannedWrite{rel: pf.rel, relOS: pf.relOS, content: f.Content})
+				writes = append(writes, plannedWrite{rel: pf.rel, relOS: pf.relOS, content: merged})
 				continue
 			}
 			if !opts.Force && !hasMarker(existing, generator.GeneratedMarker) {
@@ -195,7 +247,7 @@ func Write(files []generator.GeneratedFile, opts Options) (res Result, retErr er
 					res.Warnings = append(res.Warnings, fmt.Sprintf("handler %s: existing function %s was generated in delegate mode and was not replaced", pf.rel, fn.Name))
 				}
 			}
-			merged, changed, mergeErr := mergeGoFile(parsed, f.Merge)
+			merged, changed, mergeErr := mergeGoFile(parsed, plan)
 			if mergeErr != nil {
 				return res, fmt.Errorf("merge %s: %w", pf.rel, mergeErr)
 			}
@@ -247,6 +299,71 @@ func Write(files []generator.GeneratedFile, opts Options) (res Result, retErr er
 	slices.Sort(res.Removed)
 	slices.Sort(res.Warnings)
 	return res, nil
+}
+
+func declaredElsewhere(root *os.Root, dirRel, targetRel string, names []string, warn func(string)) (map[string]string, error) {
+	found := make(map[string]string)
+	if root == nil || len(names) == 0 {
+		return found, nil
+	}
+	dirOS := filepath.FromSlash(dirRel)
+	dirFile, err := root.Open(dirOS)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return found, nil
+		}
+		return nil, fmt.Errorf("open handler directory %s: %w", dirRel, err)
+	}
+	entries, readErr := dirFile.ReadDir(-1)
+	closeErr := dirFile.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("read handler directory %s: %w", dirRel, readErr)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("close handler directory %s: %w", dirRel, closeErr)
+	}
+	targetBase := path.Base(targetRel)
+	for _, entry := range entries {
+		if entry.Type()&fs.ModeSymlink != 0 || !entry.Type().IsRegular() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == targetBase {
+			continue
+		}
+		siblingRel := path.Join(dirRel, name)
+		content, readErr := root.ReadFile(filepath.Join(dirOS, name))
+		if readErr != nil {
+			return nil, fmt.Errorf("read handler %s: %w", siblingRel, readErr)
+		}
+		parsed, parseErr := gocode.ParseGoFile(content, "")
+		if parseErr != nil {
+			if warn != nil {
+				warn(fmt.Sprintf("handler file %s does not parse and was not checked for duplicate functions", siblingRel))
+			}
+			continue
+		}
+		for _, fnName := range names {
+			if _, ok := found[fnName]; ok {
+				continue
+			}
+			if parsed.HasFunction(fnName) {
+				found[fnName] = siblingRel
+			}
+		}
+	}
+	return found, nil
+}
+
+func mergeSkeleton(content []byte) ([]byte, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), "", content, parser.PackageClauseOnly)
+	if err != nil {
+		return nil, fmt.Errorf("parse package clause: %w", err)
+	}
+	if file.Name == nil {
+		return nil, errors.New("package clause missing")
+	}
+	return []byte(generator.GeneratedMarker + "\n\npackage " + file.Name.Name + "\n"), nil
 }
 
 func openOutputRoot(opts Options) (*os.Root, error) {

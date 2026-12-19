@@ -892,6 +892,65 @@ func Serve(ctx context.Context, c *app.RequestContext, operationID string) {}
 	}
 	module := "example.com/service"
 
+	t.Run("stub op moves to another tag file", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := writeSpec(t, dir, pruneSpecWithAlphaBeta)
+		outDir := filepath.Join(dir, "service")
+		args := []string{"-spec=" + specPath, "-out=" + outDir, "-module=" + module, "-generate-main"}
+		require.NoError(t, run(args, &bytes.Buffer{}, &bytes.Buffer{}))
+
+		alphaPath := filepath.Join(outDir, "biz", "handler", "alpha.go")
+		alphaBefore, err := os.ReadFile(alphaPath)
+		require.NoError(t, err)
+
+		moved := strings.Replace(pruneSpecWithAlphaBeta, "tags: [alpha]", "tags: [beta]", 1)
+		require.NoError(t, os.WriteFile(specPath, []byte(moved), 0o644))
+		var stderr bytes.Buffer
+		require.NoError(t, run(args, &bytes.Buffer{}, &stderr))
+		assert.Contains(t, stderr.String(), "GetAlpha")
+		assert.Contains(t, stderr.String(), "biz/handler/alpha.go")
+
+		alphaAfter, err := os.ReadFile(alphaPath)
+		require.NoError(t, err)
+		assert.Equal(t, alphaBefore, alphaAfter)
+
+		betaContent, err := os.ReadFile(filepath.Join(outDir, "biz", "handler", "beta.go"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(betaContent), "func GetAlpha")
+
+		build(t, outDir, module)
+	})
+
+	t.Run("stub op moves to a new tag file", func(t *testing.T) {
+		dir := t.TempDir()
+		specPath := writeSpec(t, dir, pruneSpecWithAlphaBeta)
+		outDir := filepath.Join(dir, "service")
+		args := []string{"-spec=" + specPath, "-out=" + outDir, "-module=" + module, "-generate-main"}
+		require.NoError(t, run(args, &bytes.Buffer{}, &bytes.Buffer{}))
+
+		alphaPath := filepath.Join(outDir, "biz", "handler", "alpha.go")
+		alphaBefore, err := os.ReadFile(alphaPath)
+		require.NoError(t, err)
+
+		moved := strings.Replace(pruneSpecWithAlphaBeta, "tags: [alpha]", "tags: [gamma]", 1)
+		require.NoError(t, os.WriteFile(specPath, []byte(moved), 0o644))
+		var stderr bytes.Buffer
+		require.NoError(t, run(args, &bytes.Buffer{}, &stderr))
+		assert.Contains(t, stderr.String(), "GetAlpha")
+		assert.Contains(t, stderr.String(), "biz/handler/alpha.go")
+
+		alphaAfter, err := os.ReadFile(alphaPath)
+		require.NoError(t, err)
+		assert.Equal(t, alphaBefore, alphaAfter)
+		alpha := string(alphaAfter)
+		assert.Contains(t, alpha, "func GetAlpha", "the existing function must remain in the old file")
+
+		_, statErr := os.Stat(filepath.Join(outDir, "biz", "handler", "gamma.go"))
+		require.ErrorIs(t, statErr, os.ErrNotExist, "no file is written when every function is declared elsewhere")
+
+		build(t, outDir, module)
+	})
+
 	t.Run("empty stub", func(t *testing.T) {
 		dir := t.TempDir()
 		specPath := writeSpec(t, dir, schemaOnlySpec)

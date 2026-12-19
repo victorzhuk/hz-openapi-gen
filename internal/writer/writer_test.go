@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/victorzhuk/hz-openapi-gen/internal/generator"
+	"github.com/victorzhuk/hz-openapi-gen/internal/gocode"
 )
 
 func marked(path, body string) generator.GeneratedFile {
@@ -1211,4 +1212,207 @@ func TestWriteDeduplicatesOwnedCoverDirs(t *testing.T) {
 	assert.Equal(t, []string{"biz/model/old.go"}, res.Removed)
 	_, statErr := os.Stat(filepath.Join(dir, "biz", "model", "old.go"))
 	assert.True(t, os.IsNotExist(statErr), "stale model must be removed once")
+}
+
+func TestWriteMergeSkipsFunctionDeclaredInSibling(t *testing.T) {
+	dir := t.TempDir()
+	alphaContent := generator.GeneratedMarker + `
+
+package handler
+
+import (
+	"context"
+
+	"github.com/cloudwego/hertz/pkg/app"
+)
+
+func GetAlpha(ctx context.Context, c *app.RequestContext) {}
+`
+	writeTestFile(t, dir, "biz/handler/alpha.go", alphaContent)
+
+	mergeFile := generator.GeneratedFile{
+		Path:    "biz/handler/beta.go",
+		Content: []byte(generator.GeneratedMarker + "\n\npackage handler\n"),
+		Kind:    "handler",
+		Mode:    generator.WriteMerge,
+		Merge: &generator.GoMergePlan{
+			Functions: []generator.GoFunction{
+				{
+					Name:    "GetAlpha",
+					Content: []byte("func GetAlpha(ctx context.Context, c *app.RequestContext) {}\n"),
+					Imports: []generator.GoImport{
+						{Path: "context"},
+						{Path: "github.com/cloudwego/hertz/pkg/app"},
+						{Path: "github.com/cloudwego/hertz/pkg/protocol/consts"},
+					},
+				},
+				{
+					Name:    "GetBeta",
+					Content: []byte("func GetBeta(ctx context.Context, c *app.RequestContext) {\n\tc.JSON(consts.StatusNotImplemented, map[string]string{\"error\": \"not implemented\"})\n}\n"),
+					Imports: []generator.GoImport{
+						{Path: "context"},
+						{Path: "github.com/cloudwego/hertz/pkg/app"},
+						{Path: "github.com/cloudwego/hertz/pkg/protocol/consts"},
+					},
+				},
+			},
+		},
+	}
+
+	res, err := Write([]generator.GeneratedFile{mergeFile}, Options{OutDir: dir})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"biz/handler/beta.go"}, res.Added)
+	require.Len(t, res.Warnings, 1)
+	assert.Contains(t, res.Warnings[0], "GetAlpha")
+	assert.Contains(t, res.Warnings[0], "biz/handler/alpha.go")
+
+	betaBytes, err := os.ReadFile(filepath.Join(dir, "biz", "handler", "beta.go"))
+	require.NoError(t, err)
+	beta := string(betaBytes)
+	assert.Contains(t, beta, "func GetBeta(")
+	assert.NotContains(t, beta, "func GetAlpha")
+	for _, imp := range []string{`"context"`, `"github.com/cloudwego/hertz/pkg/app"`, `"github.com/cloudwego/hertz/pkg/protocol/consts"`} {
+		assert.Contains(t, beta, imp)
+	}
+	formatted, err := gocode.FormatGo("beta.go", betaBytes)
+	require.NoError(t, err)
+	assert.Equal(t, beta, string(formatted), "merged handler must round-trip through FormatGo unchanged")
+
+	alphaAfter, err := os.ReadFile(filepath.Join(dir, "biz", "handler", "alpha.go"))
+	require.NoError(t, err)
+	assert.Equal(t, alphaContent, string(alphaAfter))
+
+	res2, err := Write([]generator.GeneratedFile{mergeFile}, Options{OutDir: dir})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"biz/handler/beta.go"}, res2.Unchanged)
+}
+
+func TestWriteMergeAllFunctionsDeclaredElsewhereWritesNoFile(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "biz/handler/alpha.go", generator.GeneratedMarker+"\n\npackage handler\n\nfunc GetAlpha() {}\n")
+	writeTestFile(t, dir, "biz/handler/gamma.go", generator.GeneratedMarker+"\n\npackage handler\n\nfunc GetGamma() {}\n")
+
+	mergeFile := generator.GeneratedFile{
+		Path:    "biz/handler/beta.go",
+		Content: []byte(generator.GeneratedMarker + "\n\npackage handler\n"),
+		Kind:    "handler",
+		Mode:    generator.WriteMerge,
+		Merge: &generator.GoMergePlan{
+			Functions: []generator.GoFunction{
+				{Name: "GetAlpha", Content: []byte("func GetAlpha() {}\n")},
+				{Name: "GetGamma", Content: []byte("func GetGamma() {}\n")},
+			},
+		},
+	}
+
+	res, err := Write([]generator.GeneratedFile{mergeFile}, Options{OutDir: dir})
+	require.NoError(t, err)
+	assert.Empty(t, res.Added)
+	assert.Empty(t, res.Changed)
+	assert.Empty(t, res.Unchanged)
+	require.Len(t, res.Warnings, 2)
+	joined := strings.Join(res.Warnings, "\n")
+	assert.Contains(t, joined, "function GetAlpha is already declared in biz/handler/alpha.go")
+	assert.Contains(t, joined, "function GetGamma is already declared in biz/handler/gamma.go")
+	_, statErr := os.Stat(filepath.Join(dir, "biz", "handler", "beta.go"))
+	assert.True(t, os.IsNotExist(statErr), "no target file is written when every function is declared elsewhere")
+}
+
+func TestWriteMergeSiblingConflictOnExistingTarget(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "biz/handler/alpha.go", generator.GeneratedMarker+"\n\npackage handler\n\nfunc GetAlpha() {}\n")
+	existing := generator.GeneratedMarker + `
+
+package handler
+
+func Existing() {}
+`
+	writeTestFile(t, dir, "biz/handler/beta.go", existing)
+
+	mergeFile := generator.GeneratedFile{
+		Path:    "biz/handler/beta.go",
+		Content: []byte(generator.GeneratedMarker + "\n\npackage handler\n"),
+		Kind:    "handler",
+		Mode:    generator.WriteMerge,
+		Merge: &generator.GoMergePlan{
+			Functions: []generator.GoFunction{
+				{Name: "GetAlpha", Content: []byte("func GetAlpha() {}\n")},
+			},
+		},
+	}
+
+	res, err := Write([]generator.GeneratedFile{mergeFile}, Options{OutDir: dir})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"biz/handler/beta.go"}, res.Unchanged)
+	assert.Empty(t, res.Changed)
+	require.Len(t, res.Warnings, 1)
+	assert.Contains(t, res.Warnings[0], "GetAlpha")
+	assert.Contains(t, res.Warnings[0], "biz/handler/alpha.go")
+
+	after, err := os.ReadFile(filepath.Join(dir, "biz", "handler", "beta.go"))
+	require.NoError(t, err)
+	assert.Equal(t, existing, string(after))
+}
+
+func TestWriteMergeIgnoresTestAndUnparsableSiblings(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "biz/handler/alpha_test.go", "package handler\n\nfunc GetAlpha() {}\n")
+	writeTestFile(t, dir, "biz/handler/broken.go", "package handler\n\nfunc Broken( {\n")
+	existing := generator.GeneratedMarker + `
+
+package handler
+
+func Existing() {}
+`
+	writeTestFile(t, dir, "biz/handler/beta.go", existing)
+
+	mergeFile := generator.GeneratedFile{
+		Path:    "biz/handler/beta.go",
+		Content: []byte(generator.GeneratedMarker + "\n\npackage handler\n"),
+		Kind:    "handler",
+		Mode:    generator.WriteMerge,
+		Merge: &generator.GoMergePlan{
+			Functions: []generator.GoFunction{
+				{Name: "GetAlpha", Content: []byte("func GetAlpha() {}\n")},
+			},
+		},
+	}
+
+	res, err := Write([]generator.GeneratedFile{mergeFile}, Options{OutDir: dir})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"biz/handler/beta.go"}, res.Changed)
+	require.Len(t, res.Warnings, 1)
+	assert.Contains(t, res.Warnings[0], "biz/handler/broken.go")
+	assert.NotContains(t, res.Warnings[0], "GetAlpha")
+
+	after, err := os.ReadFile(filepath.Join(dir, "biz", "handler", "beta.go"))
+	require.NoError(t, err)
+	assert.Contains(t, string(after), "func GetAlpha()", "test sibling must not suppress generation")
+}
+
+func TestWriteMergeSiblingCheckInDryRun(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "biz/handler/alpha.go", generator.GeneratedMarker+"\n\npackage handler\n\nfunc GetAlpha() {}\n")
+
+	mergeFile := generator.GeneratedFile{
+		Path:    "biz/handler/beta.go",
+		Content: []byte(generator.GeneratedMarker + "\n\npackage handler\n"),
+		Kind:    "handler",
+		Mode:    generator.WriteMerge,
+		Merge: &generator.GoMergePlan{
+			Functions: []generator.GoFunction{
+				{Name: "GetAlpha", Content: []byte("func GetAlpha() {}\n")},
+				{Name: "GetBeta", Content: []byte("func GetBeta() {}\n")},
+			},
+		},
+	}
+
+	res, err := Write([]generator.GeneratedFile{mergeFile}, Options{OutDir: dir, DryRun: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"biz/handler/beta.go"}, res.Added)
+	require.Len(t, res.Warnings, 1)
+	assert.Contains(t, res.Warnings[0], "GetAlpha")
+	assert.Contains(t, res.Warnings[0], "biz/handler/alpha.go")
+	_, statErr := os.Stat(filepath.Join(dir, "biz", "handler", "beta.go"))
+	assert.True(t, os.IsNotExist(statErr), "dry-run must not create the merged file")
 }
